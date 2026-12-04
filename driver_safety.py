@@ -12,17 +12,38 @@ Controls:  Q / ESC to quit
 import cv2
 import time
 import threading
-import winsound
+import sys
 import os
 from twilio.rest import Client
+
+# Real winsound on Windows; a small afplay-based stand-in elsewhere.
+if sys.platform == "win32":
+    import winsound
+else:
+    import sound_fallback as winsound
 
 # ─────────────────────────────────────────────────────────────
 #  Twilio credentials  (keep these private – don't share code)
 # ─────────────────────────────────────────────────────────────
-#TWILIO_SID   = "*****************" #your twlio key 
-#TWILIO_TOKEN = "********************"  #your twlio key 
-#TWILIO_FROM  = "+125*******"     # your Twilio phone number
-#ALERT_TO     = "+91**********"    # your verified mobile number
+def _load_dotenv(path):
+    """Load KEY=VALUE lines from .env; real environment variables win."""
+    if not os.path.isfile(path):
+        return
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+_load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+
+TWILIO_SID   = os.environ.get("TWILIO_SID", "")
+TWILIO_TOKEN = os.environ.get("TWILIO_TOKEN", "")
+TWILIO_FROM  = os.environ.get("TWILIO_FROM", "")   # your Twilio phone number
+ALERT_TO     = os.environ.get("ALERT_TO", "")      # your verified mobile number
 
 
 # ─────────────────────────────────────────────────────────────
@@ -61,15 +82,15 @@ if FACE_CASCADE.empty() or EYE_CASCADE.empty():
 class AlarmThread(threading.Thread):
     def __init__(self):
         super().__init__(daemon=True)
-        self._stop = threading.Event()
+        self._stop_event = threading.Event()
 
     def run(self):
-        while not self._stop.is_set():
+        while not self._stop_event.is_set():
             winsound.Beep(BEEP_FREQ, BEEP_DURATION)
-            self._stop.wait(BEEP_PAUSE / 1000.0)
+            self._stop_event.wait(BEEP_PAUSE / 1000.0)
 
     def stop(self):
-        self._stop.set()
+        self._stop_event.set()
 
 
 # ─────────────────────────────────────────────────────────────
@@ -81,8 +102,8 @@ def send_sms_alert(closed_secs):
         msg = client.messages.create(
             body=(
                 f"⚠️ DRIVER DROWSINESS ALERT!\n"
-                f"Eyes were closed for {closed_secs:.0f} seconds.\n"
-                f"Please pull over and take a break immediately."
+                f"your friend OMII is in denger while driving \n"
+                f"connet to OMII as fast as possible "
             ),
             from_=TWILIO_FROM,
             to=ALERT_TO,

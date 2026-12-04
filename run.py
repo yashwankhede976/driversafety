@@ -1,16 +1,48 @@
 """
-run.py – Launch driver_safety.py on macOS without modifying it.
-Injects stub values for the Twilio variables that are commented out
-in the original script, so the app starts cleanly without SMS support.
-"""
-import builtins
+run.py – Launch driver_safety.py with a startup check of the Twilio settings.
 
-# Provide the Twilio globals that driver_safety.py expects
-# (they are commented out in the original file)
-builtins.TWILIO_SID   = ""
-builtins.TWILIO_TOKEN = ""
-builtins.TWILIO_FROM  = ""
-builtins.ALERT_TO     = "(not configured)"
+driver_safety.py reads its Twilio settings from environment variables, or from
+a `.env` file next to it (see `.env.example`). Never commit `.env`.
+
+Required:
+  TWILIO_SID    Account SID (starts with "AC")
+  TWILIO_TOKEN  Auth Token
+  TWILIO_FROM   Your Twilio phone number, E.164 format, e.g. +15551234567
+  ALERT_TO      Number to alert, E.164 format, e.g. +919876543210
+
+If a setting is missing or malformed, the app still runs but SMS is skipped.
+"""
+import re
 
 import driver_safety
+
+REQUIRED = ("TWILIO_SID", "TWILIO_TOKEN", "TWILIO_FROM", "ALERT_TO")
+E164 = re.compile(r"^\+[1-9]\d{6,14}$")
+
+
+def check_config(cfg):
+    """Return a list of problems with the Twilio settings (empty = OK)."""
+    problems = [f"{k} is not set" for k in REQUIRED if not cfg[k]]
+    if cfg["TWILIO_SID"] and not cfg["TWILIO_SID"].startswith("AC"):
+        problems.append("TWILIO_SID should start with 'AC' (use the Account SID, not an API key SID)")
+    for k in ("TWILIO_FROM", "ALERT_TO"):
+        if cfg[k] and not E164.match(cfg[k]):
+            problems.append(f"{k} must be in E.164 format, e.g. +15551234567 (no spaces or dashes)")
+    return problems
+
+
+config = {k: getattr(driver_safety, k, "").strip() for k in REQUIRED}
+problems = check_config(config)
+
+if problems:
+    print("⚠️  SMS alerts are DISABLED:")
+    for p in problems:
+        print(f"   - {p}")
+    print("   Fill in .env (copy .env.example) and restart.\n")
+    driver_safety.ALERT_TO = "(SMS disabled)"
+    # Skip the network call instead of letting Twilio reject it.
+    driver_safety.send_sms_alert = lambda secs: print(
+        "⚠️  SMS skipped: Twilio credentials are not configured."
+    )
+
 driver_safety.main()
