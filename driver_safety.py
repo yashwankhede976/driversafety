@@ -3,7 +3,7 @@ Driver Safety App  (with Twilio SMS Alert)
 ==========================================
 Timeline:
   3 sec  closed eyes  →  continuous beep alarm
-  10 sec closed eyes  →  SMS sent to ALERT_TO number
+  5 sec closed eyes   →  SMS sent to ALERT_TO number
   Eyes open           →  alarm stops, SMS flag resets
 
 Controls:  Q / ESC to quit
@@ -101,9 +101,9 @@ def send_sms_alert(closed_secs):
         client = Client(TWILIO_SID, TWILIO_TOKEN)
         msg = client.messages.create(
             body=(
-                f"⚠️ DRIVER DROWSINESS ALERT!\n"
-                f"your friend OMII is in denger while driving \n"
-                f"connet to OMII as fast as possible "
+                "DRIVER DROWSINESS ALERT!\n"
+                f"The driver appeared drowsy for {closed_secs:.0f} seconds.\n"
+                "Please contact them and ask them to stop safely."
             ),
             from_=TWILIO_FROM,
             to=ALERT_TO,
@@ -220,6 +220,13 @@ def draw_hud(frame, eyes_open, closed_secs, alarm_on, sms_sent):
 # ─────────────────────────────────────────────────────────────
 #  Main loop
 # ─────────────────────────────────────────────────────────────
+def mask_phone(number):
+    """Hide all but the last four digits of a phone number in logs."""
+    if not number or len(number) < 4:
+        return "(not configured)"
+    return f"***{number[-4:]}"
+
+
 def main():
     cap = cv2.VideoCapture(0)
     if not cap.isOpened():
@@ -232,7 +239,7 @@ def main():
 
     print("Driver Safety App started.")
     print(f"  Beep alarm  →  eyes closed >= {ALARM_SECONDS}s")
-    print(f"  SMS alert   →  eyes closed >= {SMS_SECONDS}s  →  {ALERT_TO}")
+    print(f"  SMS alert   →  eyes closed >= {SMS_SECONDS}s  →  {mask_phone(ALERT_TO)}")
     print("Press  Q  or  ESC  to quit.\n")
 
     eyes_closed_since = None
@@ -308,7 +315,7 @@ def main():
 
             # SMS alert at SMS_SECONDS
             if closed_duration >= SMS_SECONDS and not sms_sent:
-                print(f"Eyes closed {closed_duration:.1f}s — sending SMS to {ALERT_TO} ...")
+                print(f"Eyes closed {closed_duration:.1f}s — sending SMS to {mask_phone(ALERT_TO)} ...")
                 sms_sent = True   # set flag first to avoid duplicate sends
                 threading.Thread(
                     target=send_sms_alert,
