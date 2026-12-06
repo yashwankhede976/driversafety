@@ -58,6 +58,7 @@ BEEP_DURATION   = 400   # ms per beep
 BEEP_PAUSE      = 100   # ms between beeps
 MIN_EYE_AREA    = 900   # px² – ignore tiny false detections
 OPEN_CONFIRM_FRAMES = 3 # consecutive open-eye frames required to reset
+MAX_FRAME_FAILURES = 30  # retry transient camera failures before stopping
 
 # Eye-openness check: the Haar eye cascade also fires on CLOSED eyes
 # (it locates the eye *region*, not an open eye). To tell open vs. closed
@@ -263,12 +264,21 @@ def main():
     last_sms_attempt = None
     sms_results = queue.Queue()
     open_frame_streak = 0
+    frame_failures = 0
 
     while True:
         ret, frame = cap.read()
         if not ret:
-            print("Frame grab failed.")
-            break
+            frame_failures += 1
+            if frame_failures >= MAX_FRAME_FAILURES:
+                print("Camera failed repeatedly; monitoring has stopped.")
+                winsound.Beep(BEEP_FREQ, BEEP_DURATION)
+                break
+            if frame_failures == 1:
+                print("Camera frame unavailable; retrying...")
+            time.sleep(0.1)
+            continue
+        frame_failures = 0
 
         frame = cv2.flip(frame, 1)
         raw_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -381,12 +391,16 @@ def main():
         cv2.imshow("Driver Safety Monitor", frame)
 
         key = cv2.waitKey(1) & 0xFF
-        if key in (ord('q'), ord('Q'), 27):
+        window_closed = cv2.getWindowProperty(
+            "Driver Safety Monitor", cv2.WND_PROP_VISIBLE
+        ) < 1
+        if key in (ord('q'), ord('Q'), 27) or window_closed:
             break
 
     # Cleanup
     if alarm_active and alarm_thread:
         alarm_thread.stop()
+        alarm_thread.join(timeout=1.0)
 
     cap.release()
     cv2.destroyAllWindows()
