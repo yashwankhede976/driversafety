@@ -112,7 +112,7 @@ def send_sms_alert(closed_secs):
             from_=TWILIO_FROM,
             to=ALERT_TO,
         )
-        print(f"SMS sent successfully. SID: {msg.sid}")
+        print("SMS sent successfully.")
         return True
     except Exception as exc:
         print(f"SMS failed ({type(exc).__name__}). Check Twilio configuration and logs.")
