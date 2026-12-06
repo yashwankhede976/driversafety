@@ -41,8 +41,10 @@ if problems:
     print("   Fill in .env (copy .env.example) and restart.\n")
     driver_safety.ALERT_TO = "(SMS disabled)"
     # Skip the network call instead of letting Twilio reject it.
-    driver_safety.send_sms_alert = lambda secs: print(
-        "⚠️  SMS skipped: Twilio credentials are not configured."
-    )
+    def sms_disabled(_secs):
+        print("SMS skipped: Twilio credentials are not configured.")
+        return False
+
+    driver_safety.send_sms_alert = sms_disabled
 
 driver_safety.main()

@@ -14,6 +14,7 @@ import time
 import threading
 import sys
 import os
+import queue
 from twilio.rest import Client
 
 # Real winsound on Windows; a small afplay-based stand-in elsewhere.
@@ -51,6 +52,7 @@ ALERT_TO     = os.environ.get("ALERT_TO", "")      # your verified mobile number
 # ─────────────────────────────────────────────────────────────
 ALARM_SECONDS   = 3     # beep alarm starts after this many seconds
 SMS_SECONDS     = 5     # SMS sent after this many seconds
+SMS_COOLDOWN_SECONDS = 300  # minimum time between SMS attempts
 BEEP_FREQ       = 1000  # Hz
 BEEP_DURATION   = 400   # ms per beep
 BEEP_PAUSE      = 100   # ms between beeps
@@ -109,9 +111,11 @@ def send_sms_alert(closed_secs):
             from_=TWILIO_FROM,
             to=ALERT_TO,
         )
-        print(f"✅ SMS sent! SID: {msg.sid}")
-    except Exception as e:
-        print(f"❌ SMS failed: {e}")
+        print(f"SMS sent successfully. SID: {msg.sid}")
+        return True
+    except Exception as exc:
+        print(f"SMS failed ({type(exc).__name__}). Check Twilio configuration and logs.")
+        return False
 
 
 # ─────────────────────────────────────────────────────────────
@@ -166,7 +170,7 @@ def is_eye_open(eye_patch):
 # ─────────────────────────────────────────────────────────────
 #  HUD overlay
 # ─────────────────────────────────────────────────────────────
-def draw_hud(frame, face_detected, eyes_open, closed_secs, alarm_on, sms_sent):
+def draw_hud(frame, face_detected, eyes_open, closed_secs, alarm_on, sms_status):
     h, w = frame.shape[:2]
 
     # Top dark banner
@@ -191,15 +195,19 @@ def draw_hud(frame, face_detected, eyes_open, closed_secs, alarm_on, sms_sent):
     cv2.putText(frame, label, (12, 58),
                 cv2.FONT_HERSHEY_DUPLEX, 1.3, color, 2, cv2.LINE_AA)
 
-    # SMS badge (top-right)
-    if sms_sent:
-        cv2.rectangle(frame, (w - 175, 8), (w - 8, 42), (0, 120, 0), -1)
-        cv2.putText(frame, "SMS SENT", (w - 166, 33),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.72, (255, 255, 255), 2, cv2.LINE_AA)
-    else:
-        cv2.rectangle(frame, (w - 175, 8), (w - 8, 42), (40, 40, 40), -1)
-        cv2.putText(frame, f"SMS @ {SMS_SECONDS}s", (w - 166, 33),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.65, (140, 140, 140), 1, cv2.LINE_AA)
+    # SMS badge reflects the actual delivery request result.
+    sms_badges = {
+        "sending": ("SMS SENDING", (0, 120, 180)),
+        "sent": ("SMS SENT", (0, 120, 0)),
+        "failed": ("SMS FAILED", (0, 0, 150)),
+        "cooldown": ("SMS COOLDOWN", (70, 70, 70)),
+    }
+    badge_text, badge_color = sms_badges.get(
+        sms_status, (f"SMS @ {SMS_SECONDS}s", (40, 40, 40))
+    )
+    cv2.rectangle(frame, (w - 190, 8), (w - 8, 42), badge_color, -1)
+    cv2.putText(frame, badge_text, (w - 181, 33),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.58, (230, 230, 230), 1, cv2.LINE_AA)
 
     # Flashing red border during alarm
     if alarm_on and int(time.time() * 3) % 2 == 0:
@@ -250,7 +258,10 @@ def main():
     eyes_closed_since = None
     alarm_thread      = None
     alarm_active      = False
-    sms_sent          = False
+    sms_attempted_this_closure = False
+    sms_status = "idle"
+    last_sms_attempt = None
+    sms_results = queue.Queue()
     open_frame_streak = 0
 
     while True:
@@ -298,6 +309,12 @@ def main():
             open_frame_streak = 0
         eyes_detected = open_frame_streak >= OPEN_CONFIRM_FRAMES
 
+        # Collect the result without updating UI state from the SMS thread.
+        try:
+            sms_status = "sent" if sms_results.get_nowait() else "failed"
+        except queue.Empty:
+            pass
+
         # ── State machine ─────────────────────────────────────
         now = time.monotonic()
 
@@ -305,7 +322,8 @@ def main():
             # Missing the driver is different from detecting closed eyes.
             # Clear alerts rather than sending a false drowsiness SMS.
             eyes_closed_since = None
-            sms_sent = False
+            sms_attempted_this_closure = False
+            sms_status = "idle"
             if alarm_active:
                 alarm_thread.stop()
                 alarm_thread = None
@@ -313,7 +331,9 @@ def main():
         elif eyes_detected:
             # ── Eyes OPEN → reset after consecutive confirmations ──
             eyes_closed_since = None
-            sms_sent = False
+            sms_attempted_this_closure = False
+            if sms_status not in ("sending", "sent", "failed"):
+                sms_status = "idle"
 
             if alarm_active:
                 alarm_thread.stop()
@@ -335,19 +355,28 @@ def main():
                 alarm_thread.start()
                 alarm_active = True
 
-            # SMS alert at SMS_SECONDS
-            if closed_duration >= SMS_SECONDS and not sms_sent:
-                print(f"Eyes closed {closed_duration:.1f}s — sending SMS to {mask_phone(ALERT_TO)} ...")
-                sms_sent = True   # set flag first to avoid duplicate sends
-                threading.Thread(
-                    target=send_sms_alert,
-                    args=(closed_duration,),
-                    daemon=True
-                ).start()
+            # SMS alert at SMS_SECONDS, rate-limited across closure events.
+            if closed_duration >= SMS_SECONDS and not sms_attempted_this_closure:
+                sms_attempted_this_closure = True
+                cooldown_over = (
+                    last_sms_attempt is None
+                    or now - last_sms_attempt >= SMS_COOLDOWN_SECONDS
+                )
+                if cooldown_over:
+                    print(f"Eyes closed {closed_duration:.1f}s — sending SMS to {mask_phone(ALERT_TO)} ...")
+                    last_sms_attempt = now
+                    sms_status = "sending"
+                    threading.Thread(
+                        target=lambda secs=closed_duration: sms_results.put(send_sms_alert(secs)),
+                        daemon=True,
+                    ).start()
+                else:
+                    sms_status = "cooldown"
+                    print("SMS skipped: cooldown is active.")
 
         # ── Draw HUD ──────────────────────────────────────────
         closed_secs = (now - eyes_closed_since) if eyes_closed_since else 0.0
-        draw_hud(frame, face_detected, eyes_detected, closed_secs, alarm_active, sms_sent)
+        draw_hud(frame, face_detected, eyes_detected, closed_secs, alarm_active, sms_status)
 
         cv2.imshow("Driver Safety Monitor", frame)
 
