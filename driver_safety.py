@@ -54,7 +54,8 @@ SMS_SECONDS     = 5     # SMS sent after this many seconds
 BEEP_FREQ       = 1000  # Hz
 BEEP_DURATION   = 400   # ms per beep
 BEEP_PAUSE      = 100   # ms between beeps
-MIN_EYE_AREA    = 300   # px² – ignore tiny false detections
+MIN_EYE_AREA    = 900   # px² – ignore tiny false detections
+OPEN_CONFIRM_FRAMES = 3 # consecutive open-eye frames required to reset
 
 # Eye-openness check: the Haar eye cascade also fires on CLOSED eyes
 # (it locates the eye *region*, not an open eye). To tell open vs. closed
@@ -165,7 +166,7 @@ def is_eye_open(eye_patch):
 # ─────────────────────────────────────────────────────────────
 #  HUD overlay
 # ─────────────────────────────────────────────────────────────
-def draw_hud(frame, eyes_open, closed_secs, alarm_on, sms_sent):
+def draw_hud(frame, face_detected, eyes_open, closed_secs, alarm_on, sms_sent):
     h, w = frame.shape[:2]
 
     # Top dark banner
@@ -177,6 +178,9 @@ def draw_hud(frame, eyes_open, closed_secs, alarm_on, sms_sent):
     if alarm_on:
         label = "⚠  WAKE UP! EYES CLOSED!"
         color = (0, 0, 255)
+    elif not face_detected:
+        label = "Face Not Detected"
+        color = (0, 165, 255)
     elif eyes_open:
         label = "Eyes Open  —  Safe"
         color = (0, 220, 80)
@@ -202,7 +206,7 @@ def draw_hud(frame, eyes_open, closed_secs, alarm_on, sms_sent):
         cv2.rectangle(frame, (0, 0), (w, h), (0, 0,230), 8)
 
     # Bottom progress bar (counts toward alarm)
-    if not eyes_open and not alarm_on:
+    if face_detected and not eyes_open and not alarm_on:
         ratio     = min(closed_secs / ALARM_SECONDS, 1.0)
         bar_w     = int(w * ratio)
         bar_color = (0, int(200 * (1 - ratio)), 200) if ratio < 0.5 else (0, 0, 220)
@@ -247,6 +251,7 @@ def main():
     alarm_thread      = None
     alarm_active      = False
     sms_sent          = False
+    open_frame_streak = 0
 
     while True:
         ret, frame = cap.read()
@@ -266,9 +271,13 @@ def main():
             minSize=(120, 120),
         )
 
-        eyes_detected = False
+        face_detected = len(faces) > 0
+        raw_eyes_open = False
 
-        for (fx, fy, fw, fh) in faces:
+        # Track only the largest face, which is normally the driver closest
+        # to the camera. A passenger must not reset the driver's timer.
+        if face_detected:
+            fx, fy, fw, fh = max(faces, key=lambda face: face[2] * face[3])
             cv2.rectangle(frame, (fx, fy), (fx + fw, fy + fh), (100, 200, 255), 2)
 
             eye_detection = detection_gray[fy : fy + fh // 2, fx : fx + fw]
@@ -277,23 +286,34 @@ def main():
 
             eyes = detect_eyes(eye_detection)
             for (ex, ey, ew, eh) in eyes:
-                patch   = eye_raw[ey : ey + eh, ex : ex + ew]
+                patch = eye_raw[ey : ey + eh, ex : ex + ew]
                 is_open = is_eye_open(patch)
-                if is_open:
-                    eyes_detected = True
-                # Green circle = open eye, red = region detected but closed.
+                raw_eyes_open = raw_eyes_open or is_open
                 color = (0, 255, 100) if is_open else (0, 0, 255)
-                cv2.circle(eye_color,
-                           (ex + ew // 2, ey + eh // 2),
-                           ew // 2, color, 2)
+                cv2.circle(eye_color, (ex + ew // 2, ey + eh // 2), ew // 2, color, 2)
+
+        if face_detected and raw_eyes_open:
+            open_frame_streak += 1
+        else:
+            open_frame_streak = 0
+        eyes_detected = open_frame_streak >= OPEN_CONFIRM_FRAMES
 
         # ── State machine ─────────────────────────────────────
-        now = time.time()
+        now = time.monotonic()
 
-        if eyes_detected:
-            # ── Eyes OPEN → reset everything ──────────────────
+        if not face_detected:
+            # Missing the driver is different from detecting closed eyes.
+            # Clear alerts rather than sending a false drowsiness SMS.
             eyes_closed_since = None
-            sms_sent          = False          # allow SMS to fire again next time
+            sms_sent = False
+            if alarm_active:
+                alarm_thread.stop()
+                alarm_thread = None
+                alarm_active = False
+        elif eyes_detected:
+            # ── Eyes OPEN → reset after consecutive confirmations ──
+            eyes_closed_since = None
+            sms_sent = False
 
             if alarm_active:
                 alarm_thread.stop()
@@ -327,7 +347,7 @@ def main():
 
         # ── Draw HUD ──────────────────────────────────────────
         closed_secs = (now - eyes_closed_since) if eyes_closed_since else 0.0
-        draw_hud(frame, eyes_detected, closed_secs, alarm_active, sms_sent)
+        draw_hud(frame, face_detected, eyes_detected, closed_secs, alarm_active, sms_sent)
 
         cv2.imshow("Driver Safety Monitor", frame)
 
