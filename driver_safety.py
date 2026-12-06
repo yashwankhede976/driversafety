@@ -140,8 +140,9 @@ def is_eye_open(eye_patch):
     if eye_patch is None or eye_patch.size == 0:
         return False
 
-    # Normalise lighting so the thresholds behave across brightness levels.
-    patch = cv2.equalizeHist(eye_patch)
+    # Keep the original intensity distribution. Equalizing this small patch
+    # artificially turns ordinary skin texture into high-contrast dark pixels.
+    patch = eye_patch
 
     # Focus on the central band of the region, where the iris/pupil sits,
     # to avoid eyebrow / shadow pixels near the edges biasing the result.
@@ -254,12 +255,12 @@ def main():
             break
 
         frame = cv2.flip(frame, 1)
-        gray  = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        gray  = cv2.equalizeHist(gray)
+        raw_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        detection_gray = cv2.equalizeHist(raw_gray)
 
         # ── Detect face + eyes ────────────────────────────────
         faces = FACE_CASCADE.detectMultiScale(
-            gray,
+            detection_gray,
             scaleFactor=1.2,
             minNeighbors=5,
             minSize=(120, 120),
@@ -270,12 +271,13 @@ def main():
         for (fx, fy, fw, fh) in faces:
             cv2.rectangle(frame, (fx, fy), (fx + fw, fy + fh), (100, 200, 255), 2)
 
-            eye_gray  = gray [fy : fy + fh // 2, fx : fx + fw]
+            eye_detection = detection_gray[fy : fy + fh // 2, fx : fx + fw]
+            eye_raw = raw_gray[fy : fy + fh // 2, fx : fx + fw]
             eye_color = frame[fy : fy + fh // 2, fx : fx + fw]
 
-            eyes = detect_eyes(eye_gray)
+            eyes = detect_eyes(eye_detection)
             for (ex, ey, ew, eh) in eyes:
-                patch   = eye_gray[ey : ey + eh, ex : ex + ew]
+                patch   = eye_raw[ey : ey + eh, ex : ex + ew]
                 is_open = is_eye_open(patch)
                 if is_open:
                     eyes_detected = True
