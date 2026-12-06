@@ -31,20 +31,25 @@ def check_config(cfg):
     return problems
 
 
-config = {k: getattr(driver_safety, k, "").strip() for k in REQUIRED}
-problems = check_config(config)
+def main():
+    config = {k: getattr(driver_safety, k, "").strip() for k in REQUIRED}
+    problems = check_config(config)
 
-if problems:
-    print("⚠️  SMS alerts are DISABLED:")
-    for p in problems:
-        print(f"   - {p}")
-    print("   Fill in .env (copy .env.example) and restart.\n")
-    driver_safety.ALERT_TO = "(SMS disabled)"
-    # Skip the network call instead of letting Twilio reject it.
-    def sms_disabled(_secs):
-        print("SMS skipped: Twilio credentials are not configured.")
-        return False
+    if problems:
+        print("WARNING: SMS alerts are DISABLED:")
+        for problem in problems:
+            print(f"   - {problem}")
+        print("   Fill in .env (copy .env.example) and restart.\n")
+        driver_safety.ALERT_TO = "(SMS disabled)"
 
-    driver_safety.send_sms_alert = sms_disabled
+        def sms_disabled(_secs):
+            print("SMS skipped: Twilio credentials are not configured.")
+            return False
 
-driver_safety.main()
+        driver_safety.send_sms_alert = sms_disabled
+
+    driver_safety.main()
+
+
+if __name__ == "__main__":
+    main()
