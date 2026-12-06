@@ -30,7 +30,7 @@ It uses classic computer vision (OpenCV Haar cascades plus a pixel-based eye-ope
 - Open/closed eye classification. Detecting an eye region is not enough, because the eye cascade also fires on closed eyes.
 - Continuous beep alarm after the eyes have been closed for 3 seconds.
 - SMS alert to a configured phone number after the eyes have been closed for 5 seconds (Twilio).
-- The alarm and the SMS flag reset when the eyes open.
+- Three consecutive open-eye frames reset the alarm. SMS attempts have a five-minute cooldown.
 - On-screen overlay with status, a countdown bar, an SMS badge, and a flashing red border during the alarm.
 - Runs on Windows and macOS (macOS uses a small `afplay`-based beep stand-in).
 
@@ -50,7 +50,7 @@ Mirror flip → Grayscale → Histogram equalization
 Face detection (Haar cascade)
    │
    ▼
-Take the upper half of each face (the eye region)
+Select largest face → take its upper half (the eye region)
    │
    ▼
 Eye detection (Haar cascade) → filter out tiny detections
@@ -59,17 +59,17 @@ Eye detection (Haar cascade) → filter out tiny detections
 Open/closed check on each eye patch (contrast + dark-pixel ratio)
    │
    ▼
-Is at least one eye OPEN?
-   ├── yes → reset timer, stop alarm, reset SMS flag
+Are open eyes confirmed for 3 consecutive frames?
+   ├── yes → reset timer and stop alarm
    └── no  → start or advance the "eyes closed" timer
                  ├── ≥ 3 s → start beep alarm thread
-                 └── ≥ 5 s → send SMS (once per closure)
+                 └── ≥ 5 s → send SMS (subject to 5-minute cooldown)
    │
    ▼
 Draw HUD → show window → check for Q / ESC
 ```
 
-If no face is found, no eyes are found either, so the program treats the frame as "eyes closed" and the timer advances. This also covers a driver who looks away or leaves the frame.
+If no face is found, the HUD reports "Face Not Detected" and clears the closed-eye timer. This avoids sending a false SMS when nobody is in view. Only the largest face is tracked so a passenger cannot reset the driver's timer.
 
 ---
 
@@ -98,7 +98,7 @@ Parameters used in the code:
 
 ### 2. Histogram equalization
 
-`cv2.equalizeHist` is applied to the whole grayscale frame before face detection. It spreads the intensity histogram so contrast improves. This makes detection less sensitive to dim or uneven lighting. It is applied again on each eye patch before the openness check.
+`cv2.equalizeHist` is applied to a copy of the grayscale frame used by the Haar detectors. It spreads the intensity histogram so detection is less sensitive to dim or uneven lighting. Eye openness is measured from the original grayscale patch; equalizing a small patch can turn ordinary skin texture into misleading high contrast.
 
 ### 3. Region-of-interest (ROI) restriction
 
@@ -110,7 +110,7 @@ The eye detector searches only the **upper half of the detected face box** (`fy 
 
 The Haar eye cascade finds the eye **region**. It does not tell open from closed, and it often still detects a closed eye. `is_eye_open()` in `driver_safety.py` analyzes the pixels inside each detected region:
 
-1. Apply histogram equalization to the eye patch.
+1. Keep the original grayscale eye patch so its intensity distribution remains meaningful.
 2. Crop to the central band (rows 20% to 80%, columns 15% to 85%), where the iris and pupil are. This ignores eyebrow and shadow pixels at the edges.
 3. Compute two measures:
    - **Contrast:** the standard deviation of pixel intensity. An open eye has a bright sclera next to a dark iris, so the value is high. A closed eye is a fairly uniform patch of skin, so the value is low.
@@ -127,12 +127,12 @@ The program keeps a timestamp `eyes_closed_since`:
 
 | State | Condition | Action |
 |---|---|---|
-| Eyes open | At least one open eye found | Clear the timer, stop the alarm, reset the SMS flag |
-| Eyes closed | No open eye found | Start the timer if it isn't running, then compute `closed_duration` |
+| Eyes open | An open eye is found for 3 consecutive frames | Clear the timer and stop the alarm |
+| Eyes closed | A face is present but no open eye is confirmed | Start the timer if it is not running, then compute `closed_duration` |
 | Alarm | `closed_duration ≥ ALARM_SECONDS` (3 s) | Start the beep thread (once) |
-| SMS | `closed_duration ≥ SMS_SECONDS` (5 s) | Send the SMS (once per closure) |
+| SMS | `closed_duration ≥ SMS_SECONDS` (5 s) | Request an SMS unless the 5-minute cooldown is active |
 
-The SMS flag is set before the thread starts, so a single closure cannot send duplicate messages.
+The SMS worker returns its result through a thread-safe queue. The HUD distinguishes sending, sent, failed, and cooldown states.
 
 ### 6. Image processing for the display
 
@@ -207,9 +207,11 @@ All settings are constants near the top of `driver_safety.py`.
 | `BEEP_FREQ` | `1000` | Beep frequency in Hz (Windows only; ignored by the macOS shim) |
 | `BEEP_DURATION` | `400` | Length of each beep in ms |
 | `BEEP_PAUSE` | `100` | Pause between beeps in ms |
-| `MIN_EYE_AREA` | `300` | Minimum eye box area in px². Smaller detections are ignored |
+| `MIN_EYE_AREA` | `900` | Minimum eye box area in px². Smaller detections are ignored |
 | `EYE_STDDEV_MIN` | `22.0` | Minimum contrast for an eye to count as open |
 | `EYE_DARK_RATIO_MIN` | `0.045` | Minimum fraction of dark pixels for an eye to count as open |
+| `OPEN_CONFIRM_FRAMES` | `3` | Consecutive open-eye frames required to clear an alert |
+| `SMS_COOLDOWN_SECONDS` | `300` | Minimum time between SMS attempts |
 
 **Tuning the openness check:**
 - Closed eyes still look open: raise `EYE_DARK_RATIO_MIN` (for example 0.06) and/or `EYE_STDDEV_MIN`.
@@ -245,14 +247,14 @@ To send real SMS messages:
 
 | Element | Meaning |
 |---|---|
-| Green text "Eyes Open — Safe" | At least one open eye detected |
+| Green text "Eyes Open - Safe" | Open eyes confirmed across three frames |
 | Orange text "Eyes Closed N.Ns" | Eyes closed, alarm not yet started |
 | Red text "WAKE UP! EYES CLOSED!" | Alarm active |
 | Light blue box | Detected face |
 | Green circle on an eye | Eye classified as open |
 | Red circle on an eye | Eye region found but classified as closed |
 | Bottom progress bar and "Alarm in N.Ns" | Countdown to the alarm |
-| Top-right badge | "SMS @ 5s" (grey) before sending, "SMS SENT" (green) after |
+| Top-right badge | Shows the SMS threshold, sending, sent, failed, or cooldown state |
 | Flashing red border | Alarm is sounding |
 
 ---
@@ -261,7 +263,7 @@ To send real SMS messages:
 
 - **Main thread:** reads frames, runs detection, updates the state machine, draws the display.
 - **`AlarmThread`:** a daemon thread that loops `winsound.Beep(...)` until a `threading.Event` is set. Beeping is blocking, so it runs off the main thread to keep the video smooth.
-- **SMS thread:** a daemon thread per alert, so the network call to Twilio does not freeze the video.
+- **SMS thread:** a daemon thread per alert, so the network call to Twilio does not freeze the video. It reports success or failure through a queue.
 
 Daemon threads end automatically when the program exits.
 
@@ -278,8 +280,8 @@ Daemon threads end automatically when the program exits.
 
 - **Heuristic openness check.** The open/closed decision uses fixed thresholds, so results depend on lighting, camera quality, and face distance. A trained model would be more reliable.
 - **Sunglasses and heavy glasses glare** can hide the eyes and cause false "closed" readings.
-- **Frontal faces only.** The face cascade works best when the driver faces the camera. Turning the head away is read as eyes closed.
-- **Single frame decisions.** There is no smoothing across frames beyond the 3 second timer, so brief detection failures can start the countdown.
+- **Frontal faces only.** The face cascade works best when the driver faces the camera. Turning away can produce a "Face Not Detected" state.
+- **Limited smoothing.** Opening requires three consecutive positive frames, but the heuristic can still be affected by camera noise and lighting.
 - **Not a certified safety device.** This is an educational project. Do not rely on it as the only safeguard against drowsy driving.
 
 ### Possible improvements
@@ -287,7 +289,7 @@ Daemon threads end automatically when the program exits.
 - Eye Aspect Ratio (EAR) from facial landmarks (MediaPipe or dlib), which is the standard method for blink and drowsiness detection.
 - A small CNN trained to classify open and closed eyes.
 - Yawn and head-pose (nodding) detection.
-- Smoothing the open/closed state over several frames.
+- Validate and tune thresholds with labeled recordings under different lighting and eyewear conditions.
 
 ---
 

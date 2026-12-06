@@ -181,13 +181,13 @@ def draw_hud(frame, face_detected, eyes_open, closed_secs, alarm_on, sms_status)
 
     # Main status text
     if alarm_on:
-        label = "⚠  WAKE UP! EYES CLOSED!"
+        label = "WARNING: EYES CLOSED!"
         color = (0, 0, 255)
     elif not face_detected:
         label = "Face Not Detected"
         color = (0, 165, 255)
     elif eyes_open:
-        label = "Eyes Open  —  Safe"
+        label = "Eyes Open - Safe"
         color = (0, 220, 80)
     else:
         label = f"Eyes Closed  {closed_secs:.1f}s"
