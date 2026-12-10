@@ -73,11 +73,54 @@ EYE_STDDEV_MIN     = 22.0   # min intensity std-dev (contrast) for "open"
 #  Load Haar cascades bundled with OpenCV
 # ─────────────────────────────────────────────────────────────
 _DATA          = os.path.join(os.path.dirname(cv2.__file__), "data")
-FACE_CASCADE   = cv2.CascadeClassifier(os.path.join(_DATA, "haarcascade_frontalface_default.xml"))
-EYE_CASCADE    = cv2.CascadeClassifier(os.path.join(_DATA, "haarcascade_eye.xml"))
+FACE_CASCADE = cv2.CascadeClassifier(os.path.join(_DATA, "haarcascade_frontalface_default.xml"))
+PROFILE_CASCADE = cv2.CascadeClassifier(os.path.join(_DATA, "haarcascade_profileface.xml"))
+EYE_CASCADE = cv2.CascadeClassifier(os.path.join(_DATA, "haarcascade_eye.xml"))
 
-if FACE_CASCADE.empty() or EYE_CASCADE.empty():
+if FACE_CASCADE.empty() or PROFILE_CASCADE.empty() or EYE_CASCADE.empty():
     raise RuntimeError("Cascade files not found. Check OpenCV installation.")
+
+
+
+
+def _largest_box(boxes):
+    """Return the largest (x, y, width, height) box, or None."""
+    return max(boxes, key=lambda box: box[2] * box[3]) if len(boxes) else None
+
+
+def _unmirror_box(box, image_width):
+    """Map a box detected in a mirrored image back to source coordinates."""
+    x, y, width, height = box
+    return image_width - x - width, y, width, height
+
+
+def detect_driver_face(gray):
+    """Detect the closest frontal, left-profile, or right-profile face.
+
+    Frontal detection runs first because it is the common case. Profile
+    cascades run only when no frontal face is found, limiting extra CPU use.
+    Right-facing profiles are detected by mirroring the image and mapping the
+    result back to the original coordinates.
+    """
+    options = dict(
+        scaleFactor=1.2,
+        minNeighbors=5,
+        minSize=(120, 120),
+        flags=cv2.CASCADE_SCALE_IMAGE,
+    )
+    frontal = FACE_CASCADE.detectMultiScale(gray, **options)
+    box = _largest_box(frontal)
+    if box is not None:
+        return (*box, "frontal")
+
+    left_profiles = PROFILE_CASCADE.detectMultiScale(gray, **options)
+    mirrored = cv2.flip(gray, 1)
+    right_mirrored = PROFILE_CASCADE.detectMultiScale(mirrored, **options)
+    right_profiles = [_unmirror_box(box, gray.shape[1]) for box in right_mirrored]
+
+    profiles = [(*box, "left-profile") for box in left_profiles]
+    profiles.extend((*box, "right-profile") for box in right_profiles)
+    return max(profiles, key=lambda face: face[2] * face[3]) if profiles else None
 
 
 # ─────────────────────────────────────────────────────────────
@@ -285,21 +328,17 @@ def main():
         detection_gray = cv2.equalizeHist(raw_gray)
 
         # ── Detect face + eyes ────────────────────────────────
-        faces = FACE_CASCADE.detectMultiScale(
-            detection_gray,
-            scaleFactor=1.2,
-            minNeighbors=5,
-            minSize=(120, 120),
-        )
-
-        face_detected = len(faces) > 0
+        driver_face = detect_driver_face(detection_gray)
+        face_detected = driver_face is not None
         raw_eyes_open = False
 
         # Track only the largest face, which is normally the driver closest
         # to the camera. A passenger must not reset the driver's timer.
         if face_detected:
-            fx, fy, fw, fh = max(faces, key=lambda face: face[2] * face[3])
+            fx, fy, fw, fh, face_view = driver_face
             cv2.rectangle(frame, (fx, fy), (fx + fw, fy + fh), (100, 200, 255), 2)
+            cv2.putText(frame, face_view, (fx, max(20, fy - 8)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (100, 200, 255), 1, cv2.LINE_AA)
 
             eye_detection = detection_gray[fy : fy + fh // 2, fx : fx + fw]
             eye_raw = raw_gray[fy : fy + fh // 2, fx : fx + fw]
