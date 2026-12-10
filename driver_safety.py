@@ -76,8 +76,13 @@ _DATA          = os.path.join(os.path.dirname(cv2.__file__), "data")
 FACE_CASCADE = cv2.CascadeClassifier(os.path.join(_DATA, "haarcascade_frontalface_default.xml"))
 PROFILE_CASCADE = cv2.CascadeClassifier(os.path.join(_DATA, "haarcascade_profileface.xml"))
 EYE_CASCADE = cv2.CascadeClassifier(os.path.join(_DATA, "haarcascade_eye.xml"))
+EYE_GLASSES_CASCADE = cv2.CascadeClassifier(
+    os.path.join(_DATA, "haarcascade_eye_tree_eyeglasses.xml")
+)
 
-if FACE_CASCADE.empty() or PROFILE_CASCADE.empty() or EYE_CASCADE.empty():
+if any(cascade.empty() for cascade in (
+    FACE_CASCADE, PROFILE_CASCADE, EYE_CASCADE, EYE_GLASSES_CASCADE
+)):
     raise RuntimeError("Cascade files not found. Check OpenCV installation.")
 
 
@@ -165,17 +170,18 @@ def send_sms_alert(closed_secs):
 # ─────────────────────────────────────────────────────────────
 #  Eye detection inside face ROI
 # ─────────────────────────────────────────────────────────────
-def detect_eyes(face_gray):
-    eyes = EYE_CASCADE.detectMultiScale(
-        face_gray,
+def detect_eyes(face_gray, face_view="frontal"):
+    """Detect visible eyes, with profile and eyeglasses fallbacks."""
+    options = dict(
         scaleFactor=1.1,
-        minNeighbors=6,
+        minNeighbors=4 if face_view != "frontal" else 6,
         minSize=(30, 30),
         flags=cv2.CASCADE_SCALE_IMAGE,
     )
+    eyes = EYE_CASCADE.detectMultiScale(face_gray, **options)
     if len(eyes) == 0:
-        return []
-    return [e for e in eyes if e[2] * e[3] >= MIN_EYE_AREA]
+        eyes = EYE_GLASSES_CASCADE.detectMultiScale(face_gray, **options)
+    return [eye for eye in eyes if eye[2] * eye[3] >= MIN_EYE_AREA]
 
 
 # ─────────────────────────────────────────────────────────────
@@ -347,7 +353,7 @@ def main():
             eye_raw = raw_gray[fy : fy + fh // 2, fx : fx + fw]
             eye_color = frame[fy : fy + fh // 2, fx : fx + fw]
 
-            eyes = detect_eyes(eye_detection)
+            eyes = detect_eyes(eye_detection, face_view)
             for (ex, ey, ew, eh) in eyes:
                 patch = eye_raw[ey : ey + eh, ex : ex + ew]
                 is_open = is_eye_open(patch)
