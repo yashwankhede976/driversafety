@@ -26,7 +26,7 @@ It uses classic computer vision (OpenCV Haar cascades plus a pixel-based eye-ope
 
 ## Features
 
-- Live webcam face and eye detection.
+- Live webcam face and eye detection for frontal, left-profile, and right-profile views.
 - Open/closed eye classification. Detecting an eye region is not enough, because the eye cascade also fires on closed eyes.
 - Continuous beep alarm after the eyes have been closed for 3 seconds.
 - SMS alert to a configured phone number after the eyes have been closed for 5 seconds (Twilio).
@@ -47,7 +47,7 @@ Camera frame
 Mirror flip → Grayscale → Histogram equalization
    │
    ▼
-Face detection (Haar cascade)
+Frontal face detection; profile fallback for left/right views
    │
    ▼
 Select largest face → take its upper half (the eye region)
@@ -77,7 +77,7 @@ If no face is found, the HUD reports "Face Not Detected" and clears the closed-e
 
 ### 1. Viola-Jones object detection (Haar cascade classifiers)
 
-Used for both **face detection** (`haarcascade_frontalface_default.xml`) and **eye detection** (`haarcascade_eye.xml`). It is called through `cv2.CascadeClassifier.detectMultiScale`. It combines four ideas:
+Face detection uses `haarcascade_frontalface_default.xml` first. If it finds nothing, `haarcascade_profileface.xml` scans the frame and a mirrored copy, covering left and right profiles. Eye detection uses `haarcascade_eye.xml`, with `haarcascade_eye_tree_eyeglasses.xml` as a fallback. All detectors call `cv2.CascadeClassifier.detectMultiScale`. The cascade method combines four ideas:
 
 | Component | What it does |
 |---|---|
@@ -90,8 +90,9 @@ Parameters used in the code:
 
 | Use | `scaleFactor` | `minNeighbors` | `minSize` |
 |---|---|---|---|
-| Face | 1.2 | 5 | (120, 120) |
-| Eye | 1.1 | 6 | (30, 30) |
+| Frontal/profile face | 1.2 | 5 | (120, 120) |
+| Frontal eye | 1.1 | 6 | (30, 30) |
+| Profile eye | 1.1 | 4 | (30, 30) |
 
 - **Multi-scale sliding window.** The detector slides a window over the image and repeats at several image scales. `scaleFactor` is the size step between scales.
 - **Neighbor grouping (a form of non-maximum suppression).** True objects produce many overlapping detections. `minNeighbors` keeps only candidates supported by enough overlapping hits, which removes false positives.
@@ -114,12 +115,12 @@ The Haar eye cascade finds the eye **region**. It does not tell open from closed
 2. Crop to the central band (rows 20% to 80%, columns 15% to 85%), where the iris and pupil are. This ignores eyebrow and shadow pixels at the edges.
 3. Compute two measures:
    - **Contrast:** the standard deviation of pixel intensity. An open eye has a bright sclera next to a dark iris, so the value is high. A closed eye is a fairly uniform patch of skin, so the value is low.
-   - **Dark-pixel ratio:** the fraction of pixels with intensity below 45. An open eye has a dark iris or pupil blob. A closed eye has almost none.
+   - **Dark-pixel ratio:** the fraction below a threshold derived from the patch brightness. This adapts to bright and dim scenes while looking for the iris or pupil.
 4. The eye counts as **open** only if both measures pass their thresholds:
    - `EYE_STDDEV_MIN = 22.0`
    - `EYE_DARK_RATIO_MIN = 0.045`
 
-This is a hand-tuned heuristic, not a trained model. The thresholds may need adjusting for your camera and lighting (see [Configuration](#configuration)).
+This is a hand-tuned multi-view detector, not a trained neural network. The thresholds may need adjusting for your camera and lighting (see [Configuration](#configuration)). Brief detector gaps reuse the last face box for up to eight frames so a head turn does not immediately reset monitoring.
 
 ### 5. Time-based state machine (drowsiness logic)
 
@@ -151,6 +152,7 @@ driverSafety/
 ├── run.py             # Launcher that checks the Twilio settings and disables SMS if they are invalid
 ├── sound_fallback.py  # Beep stand-in used on non-Windows systems
 ├── requirements.txt   # Python dependencies
+├── tests/             # Eye, face, tracking, and configuration tests
 ├── .env.example       # Template for Twilio credentials (copy to .env)
 ├── .gitignore
 └── README.md
@@ -158,7 +160,7 @@ driverSafety/
 
 | File | Role |
 |---|---|
-| `driver_safety.py` | Contains `AlarmThread`, `send_sms_alert`, `detect_eyes`, `is_eye_open`, `draw_hud`, and `main`. |
+| `driver_safety.py` | Contains multi-view face detection, short-term face tracking, eye scoring, alarms, SMS handling, the HUD, and the main camera loop. |
 | `run.py` | Checks the Twilio settings that `driver_safety.py` loaded, turns SMS off with a warning if any are missing or malformed, then calls `driver_safety.main()`. |
 | `sound_fallback.py` | Provides `Beep(frequency, duration)` using `afplay` and the system "Ping" sound. `driver_safety.py` imports it only when not running on Windows, where the real `winsound` module is used. |
 
@@ -188,6 +190,12 @@ python3 -m venv .venv
 
 # 4. Run
 .venv/bin/python run.py
+```
+
+Run the automated checks without opening the camera:
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
 ```
 
 On Windows, use `.venv\Scripts\python` in place of `.venv/bin/python`. You can also run `driver_safety.py` directly once the Twilio values are set (see below).
@@ -278,9 +286,9 @@ Daemon threads end automatically when the program exits.
 
 ## Limitations
 
-- **Heuristic openness check.** The open/closed decision uses fixed thresholds, so results depend on lighting, camera quality, and face distance. A trained model would be more reliable.
+- **Heuristic openness check.** The dark threshold adapts to brightness, but contrast and ratio limits remain hand-tuned. Results still depend on camera quality, lighting, and face distance.
 - **Sunglasses and heavy glasses glare** can hide the eyes and cause false "closed" readings.
-- **Frontal faces only.** The face cascade works best when the driver faces the camera. Turning away can produce a "Face Not Detected" state.
+- **Limited profile range.** Left and right profiles are supported, but extreme rotation, a fully turned-away head, or an occluded visible eye can still produce "Face Not Detected".
 - **Limited smoothing.** Opening requires three consecutive positive frames, but the heuristic can still be affected by camera noise and lighting.
 - **Not a certified safety device.** This is an educational project. Do not rely on it as the only safeguard against drowsy driving.
 
