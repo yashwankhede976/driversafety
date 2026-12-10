@@ -205,8 +205,11 @@ def is_eye_open(eye_patch):
     # Contrast: an open eye has bright sclera next to a dark iris/pupil.
     stddev = float(center.std())
 
-    # Dark-blob fraction: proportion of near-black pixels (iris/pupil).
-    dark_ratio = float((center < 45).sum()) / float(center.size)
+    # Use a threshold relative to the patch brightness. A fixed value misses
+    # pupils in bright scenes and overreacts to shadows in dim scenes.
+    median_intensity = float(cv2.medianBlur(center, 3).mean())
+    dark_threshold = max(20.0, min(110.0, median_intensity * 0.50))
+    dark_ratio = float((center < dark_threshold).sum()) / float(center.size)
 
     return stddev >= EYE_STDDEV_MIN and dark_ratio >= EYE_DARK_RATIO_MIN
 

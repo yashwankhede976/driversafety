@@ -25,6 +25,18 @@ class EyeOpennessTests(unittest.TestCase):
         cv2.circle(patch, (20, 20), 4, 20, -1)
         self.assertTrue(driver_safety.is_eye_open(patch))
 
+    def test_bright_eye_uses_relative_dark_threshold(self):
+        patch = np.full((40, 40), 210, dtype=np.uint8)
+        cv2.ellipse(patch, (20, 20), (14, 7), 0, 0, 360, 235, -1)
+        cv2.circle(patch, (20, 20), 5, 90, -1)
+        self.assertTrue(driver_safety.is_eye_open(patch))
+
+    def test_dim_eye_uses_relative_dark_threshold(self):
+        patch = np.full((40, 40), 85, dtype=np.uint8)
+        cv2.ellipse(patch, (20, 20), (14, 7), 0, 0, 360, 115, -1)
+        cv2.circle(patch, (20, 20), 5, 30, -1)
+        self.assertTrue(driver_safety.is_eye_open(patch))
+
 
 if __name__ == "__main__":
     unittest.main()
