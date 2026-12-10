@@ -59,6 +59,7 @@ BEEP_PAUSE      = 100   # ms between beeps
 MIN_EYE_AREA    = 900   # px² – ignore tiny false detections
 OPEN_CONFIRM_FRAMES = 3 # consecutive open-eye frames required to reset
 MAX_FRAME_FAILURES = 30  # retry transient camera failures before stopping
+FACE_MISS_GRACE_FRAMES = 8  # retain the last face through brief detector gaps
 
 # Eye-openness check: the Haar eye cascade also fires on CLOSED eyes
 # (it locates the eye *region*, not an open eye). To tell open vs. closed
@@ -98,6 +99,28 @@ def _unmirror_box(box, image_width):
     x, y, width, height = box
     return image_width - x - width, y, width, height
 
+
+
+class FaceTracker:
+    """Retain the last driver box through short detector dropouts."""
+
+    def __init__(self, grace_frames=FACE_MISS_GRACE_FRAMES):
+        self.grace_frames = grace_frames
+        self.last_face = None
+        self.missed_frames = 0
+
+    def update(self, detected_face):
+        if detected_face is not None:
+            self.last_face = detected_face
+            self.missed_frames = 0
+            return detected_face, False
+
+        if self.last_face is not None and self.missed_frames < self.grace_frames:
+            self.missed_frames += 1
+            return self.last_face, True
+
+        self.last_face = None
+        return None, False
 
 def detect_driver_face(gray):
     """Detect the closest frontal, left-profile, or right-profile face.
@@ -317,6 +340,7 @@ def main():
     sms_results = queue.Queue()
     open_frame_streak = 0
     frame_failures = 0
+    face_tracker = FaceTracker()
 
     while True:
         ret, frame = cap.read()
@@ -337,7 +361,8 @@ def main():
         detection_gray = cv2.equalizeHist(raw_gray)
 
         # ── Detect face + eyes ────────────────────────────────
-        driver_face = detect_driver_face(detection_gray)
+        detected_face = detect_driver_face(detection_gray)
+        driver_face, using_cached_face = face_tracker.update(detected_face)
         face_detected = driver_face is not None
         raw_eyes_open = False
 
@@ -346,7 +371,8 @@ def main():
         if face_detected:
             fx, fy, fw, fh, face_view = driver_face
             cv2.rectangle(frame, (fx, fy), (fx + fw, fy + fh), (100, 200, 255), 2)
-            cv2.putText(frame, face_view, (fx, max(20, fy - 8)),
+            view_label = f"{face_view} (tracked)" if using_cached_face else face_view
+            cv2.putText(frame, view_label, (fx, max(20, fy - 8)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (100, 200, 255), 1, cv2.LINE_AA)
 
             eye_detection = detection_gray[fy : fy + fh // 2, fx : fx + fw]
