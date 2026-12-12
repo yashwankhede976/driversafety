@@ -230,7 +230,7 @@ The browser receives only:
 - Face view, eye state, timer, alarm state, and SMS delivery state.
 - A boolean indicating whether SMS is configured.
 
-Twilio credentials and phone numbers remain inside the Python process and are never returned by the API. The dashboard loads no third-party scripts, fonts, analytics, or remote assets. Do not change the bind address to a public interface without adding authentication, HTTPS, and CSRF protection.
+Twilio credentials and phone numbers remain inside the Python process and are never returned by the API. A random per-process dashboard token protects the status, control, and video endpoints from cross-origin pages. The dashboard loads no third-party scripts, fonts, analytics, or remote assets. Do not change the bind address to a public interface without adding authentication, HTTPS, and CSRF protection.
 
 Optional server settings can be supplied as ordinary environment variables:
 
