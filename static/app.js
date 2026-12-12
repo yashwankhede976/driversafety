@@ -1,3 +1,5 @@
+const dashboardToken = document.querySelector('meta[name="dashboard-token"]').content;
+
 const elements = {
   start: document.querySelector("#startButton"),
   stop: document.querySelector("#stopButton"),
@@ -78,7 +80,10 @@ async function postAction(path) {
   try {
     const response = await fetch(path, {
       method: "POST",
-      headers: { "Accept": "application/json" },
+      headers: {
+        "Accept": "application/json",
+        "X-Dashboard-Token": dashboardToken,
+      },
     });
     if (!response.ok) throw new Error(`Request failed: ${response.status}`);
     const data = await response.json();
@@ -91,7 +96,10 @@ async function postAction(path) {
 
 async function refreshStatus() {
   try {
-    const response = await fetch("/api/status", { cache: "no-store" });
+    const response = await fetch("/api/status", {
+      cache: "no-store",
+      headers: { "X-Dashboard-Token": dashboardToken },
+    });
     if (!response.ok) throw new Error(`Status failed: ${response.status}`);
     render(await response.json());
   } catch (error) {

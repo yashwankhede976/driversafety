@@ -6,12 +6,14 @@ leave the Python process.
 """
 
 import atexit
+import hmac
 import os
+import secrets
 import threading
 import time
 
 import cv2
-from flask import Flask, Response, jsonify, render_template
+from flask import Flask, Response, abort, jsonify, render_template, request
 
 import driver_safety as detector
 
@@ -307,6 +309,18 @@ class MonitoringService:
 
 app = Flask(__name__)
 monitor = MonitoringService(camera_index=int(os.environ.get("CAMERA_INDEX", "0")))
+DASHBOARD_TOKEN = secrets.token_urlsafe(32)
+
+
+@app.before_request
+def protect_local_endpoints():
+    """Block cross-origin pages from controlling or embedding the monitor."""
+    if not (request.path.startswith("/api/") or request.path == "/video_feed"):
+        return None
+    supplied = request.headers.get("X-Dashboard-Token") or request.args.get("token", "")
+    if not hmac.compare_digest(supplied, DASHBOARD_TOKEN):
+        abort(403)
+    return None
 
 
 @app.after_request
@@ -314,6 +328,7 @@ def add_security_headers(response):
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' data:; "
@@ -324,7 +339,7 @@ def add_security_headers(response):
 
 @app.get("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", dashboard_token=DASHBOARD_TOKEN)
 
 
 @app.get("/video_feed")

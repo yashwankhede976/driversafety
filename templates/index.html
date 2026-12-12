@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Local driver drowsiness monitoring dashboard">
+  <meta name="dashboard-token" content="{{ dashboard_token }}">
   <title>Driver Safety Monitor</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
   <script src="{{ url_for('static', filename='app.js') }}" defer></script>
@@ -48,7 +49,7 @@
         </div>
 
         <div class="video-shell">
-          <img id="cameraFeed" src="{{ url_for('video_feed') }}" alt="Annotated driver monitoring camera stream">
+          <img id="cameraFeed" src="{{ url_for('video_feed', token=dashboard_token) }}" alt="Annotated driver monitoring camera stream">
           <div class="corner corner-tl"></div><div class="corner corner-tr"></div>
           <div class="corner corner-bl"></div><div class="corner corner-br"></div>
           <div id="alarmOverlay" class="alarm-overlay" aria-hidden="true">DROWSINESS ALERT</div>
