@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Local driver drowsiness monitoring dashboard">
+  <title>Driver Safety Monitor</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body>
+  <div class="ambient ambient-one" aria-hidden="true"></div>
+  <div class="ambient ambient-two" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <a class="brand" href="/" aria-label="Driver Safety Monitor home">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48" role="img">
+          <path d="M24 4 42 11v12c0 10.8-7.4 18.2-18 21C13.4 41.2 6 33.8 6 23V11L24 4Z" fill="currentColor" opacity=".2"/>
+          <path d="M16 27c2.6-5.3 13.4-5.3 16 0M18 22h.01M30 22h.01" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+        </svg>
+      </span>
+      <span>
+        <strong>Driver Safety</strong>
+        <small>Local monitoring console</small>
+      </span>
+    </a>
+    <div class="privacy-pill"><span></span> Local only</div>
+  </header>
+
+  <main class="dashboard">
+    <section class="intro">
+      <div>
+        <p class="eyebrow">REAL-TIME DROWSINESS DETECTION</p>
+        <h1>Stay alert.<br><em>Arrive safely.</em></h1>
+      </div>
+      <p class="intro-copy">Your camera is processed on this computer. Video and Twilio credentials are never sent to this webpage or stored by the dashboard.</p>
+    </section>
+
+    <section class="monitor-grid" aria-label="Monitoring dashboard">
+      <article class="camera-card">
+        <div class="card-heading">
+          <div>
+            <p class="section-label">LIVE CAMERA</p>
+            <h2>Driver view</h2>
+          </div>
+          <div id="liveBadge" class="live-badge is-off"><i></i><span>Offline</span></div>
+        </div>
+
+        <div class="video-shell">
+          <img id="cameraFeed" src="{{ url_for('video_feed') }}" alt="Annotated driver monitoring camera stream">
+          <div class="corner corner-tl"></div><div class="corner corner-tr"></div>
+          <div class="corner corner-bl"></div><div class="corner corner-br"></div>
+          <div id="alarmOverlay" class="alarm-overlay" aria-hidden="true">DROWSINESS ALERT</div>
+        </div>
+
+        <div class="controls">
+          <button id="startButton" class="button button-primary" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7V5Z"/></svg>
+            Start monitoring
+          </button>
+          <button id="stopButton" class="button button-secondary" type="button" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7z"/></svg>
+            Stop
+          </button>
+        </div>
+      </article>
+
+      <aside class="status-column" aria-label="Live monitoring status">
+        <article class="status-card primary-status">
+          <div class="card-heading compact">
+            <div>
+              <p class="section-label">DRIVER STATUS</p>
+              <h2 id="statusTitle">Ready to monitor</h2>
+            </div>
+            <span id="statusIcon" class="status-icon neutral" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 5v5m0 3h.01"/></svg>
+            </span>
+          </div>
+          <p id="statusMessage" class="status-message">Press Start monitoring to begin.</p>
+          <div class="timer-wrap">
+            <div><span>Eyes closed</span><strong id="closedTimer">0.0s</strong></div>
+            <div class="timer-track"><span id="timerProgress"></span></div>
+          </div>
+        </article>
+
+        <div class="metric-grid">
+          <article class="metric-card">
+            <span class="metric-icon face-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M4 9V6a2 2 0 0 1 2-2h3m6 0h3a2 2 0 0 1 2 2v3m0 6v3a2 2 0 0 1-2 2h-3m-6 0H6a2 2 0 0 1-2-2v-3M9 10h.01M15 10h.01M9 15c1.5 1.3 4.5 1.3 6 0"/></svg>
+            </span>
+            <p>Face scan</p>
+            <strong id="faceStatus">Waiting</strong>
+            <small id="faceView">Frontal + side profiles</small>
+          </article>
+
+          <article class="metric-card">
+            <span class="metric-icon sms-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 3V7a2 2 0 0 1 2-2Z"/></svg>
+            </span>
+            <p>SMS alert</p>
+            <strong id="smsStatus">Checking</strong>
+            <small id="smsDetail">Credentials stay server-side</small>
+          </article>
+        </div>
+
+        <article class="safety-note">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 20h18L12 3Zm0 6v5m0 3h.01"/></svg>
+          <div><strong>Safety reminder</strong><p>This educational tool does not replace rest, responsible driving, or certified vehicle safety systems.</p></div>
+        </article>
+      </aside>
+    </section>
+  </main>
+
+  <footer>
+    <p>Video processing stays on <strong>127.0.0.1</strong></p>
+    <p>Press Stop before closing the dashboard.</p>
+  </footer>
+</body>
+</html>
