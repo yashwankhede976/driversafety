@@ -14,13 +14,14 @@ It uses classic computer vision (OpenCV Haar cascades plus a pixel-based eye-ope
 4. [Project structure](#project-structure)
 5. [Requirements](#requirements)
 6. [Setup and run](#setup-and-run)
-7. [Configuration](#configuration)
-8. [Enabling SMS alerts (Twilio)](#enabling-sms-alerts-twilio)
-9. [On-screen display (HUD)](#on-screen-display-hud)
-10. [Threading model](#threading-model)
-11. [Platform notes](#platform-notes)
-12. [Limitations](#limitations)
-13. [Troubleshooting](#troubleshooting)
+7. [Web dashboard](#web-dashboard)
+8. [Configuration](#configuration)
+9. [Enabling SMS alerts (Twilio)](#enabling-sms-alerts-twilio)
+10. [On-screen display (HUD)](#on-screen-display-hud)
+11. [Threading model](#threading-model)
+12. [Platform notes](#platform-notes)
+13. [Limitations](#limitations)
+14. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -31,7 +32,8 @@ It uses classic computer vision (OpenCV Haar cascades plus a pixel-based eye-ope
 - Continuous beep alarm after the eyes have been closed for 3 seconds.
 - SMS alert to a configured phone number after the eyes have been closed for 5 seconds (Twilio).
 - Three consecutive open-eye frames reset the alarm. SMS attempts have a five-minute cooldown.
-- On-screen overlay with status, a countdown bar, an SMS badge, and a flashing red border during the alarm.
+- Responsive local web dashboard with live annotated video, controls, status cards, alarm feedback, and SMS state.
+- Classic OpenCV desktop window remains available.
 - Runs on Windows and macOS (macOS uses a small `afplay`-based beep stand-in).
 
 ---
@@ -148,8 +150,11 @@ The SMS worker returns its result through a thread-safe queue. The HUD distingui
 
 ```
 driverSafety/
-├── driver_safety.py   # Main application: detection, openness check, alarm, SMS, HUD
-├── run.py             # Launcher that checks the Twilio settings and disables SMS if they are invalid
+├── driver_safety.py   # Detection, eye scoring, alarms, SMS, and desktop HUD
+├── web_app.py         # Local Flask server, camera worker, status API, and MJPEG stream
+├── templates/         # Dashboard HTML
+├── static/            # Dashboard CSS and JavaScript
+├── run.py             # Desktop launcher with Twilio configuration checks
 ├── sound_fallback.py  # Beep stand-in used on non-Windows systems
 ├── requirements.txt   # Python dependencies
 ├── tests/             # Eye, face, tracking, and configuration tests
@@ -160,7 +165,9 @@ driverSafety/
 
 | File | Role |
 |---|---|
-| `driver_safety.py` | Contains multi-view face detection, short-term face tracking, eye scoring, alarms, SMS handling, the HUD, and the main camera loop. |
+| `driver_safety.py` | Contains multi-view face detection, short-term face tracking, eye scoring, alarms, SMS handling, the desktop HUD, and the desktop camera loop. |
+| `web_app.py` | Runs one background camera worker and exposes the local dashboard, MJPEG stream, and non-sensitive status/start/stop API. |
+| `templates/` and `static/` | Responsive dashboard interface. It contains no API keys, phone numbers, third-party scripts, or external assets. |
 | `run.py` | Checks the Twilio settings that `driver_safety.py` loaded, turns SMS off with a warning if any are missing or malformed, then calls `driver_safety.main()`. |
 | `sound_fallback.py` | Provides `Beep(frequency, duration)` using `afplay` and the system "Ping" sound. `driver_safety.py` imports it only when not running on Windows, where the real `winsound` module is used. |
 
@@ -172,6 +179,7 @@ driverSafety/
 - A webcam
 - `opencv-python` below version 5. OpenCV 5.0 ships an empty `data/` folder, so the Haar cascade XML files that this app loads are missing.
 - `twilio`
+- `Flask` for the local web dashboard
 - On macOS: camera permission for your terminal app
 
 ---
@@ -188,7 +196,15 @@ python3 -m venv .venv
 # 3. Install dependencies
 .venv/bin/python -m pip install -r requirements.txt
 
-# 4. Run
+# 4. Run the web dashboard
+.venv/bin/python web_app.py
+```
+
+Open [http://127.0.0.1:5000](http://127.0.0.1:5000), then press **Start monitoring**.
+
+To use the original desktop window instead:
+
+```bash
 .venv/bin/python run.py
 ```
 
@@ -200,7 +216,29 @@ Run the automated checks without opening the camera:
 
 On Windows, use `.venv\Scripts\python` in place of `.venv/bin/python`. You can also run `driver_safety.py` directly once the Twilio values are set (see below).
 
-**Controls:** press `Q` or `ESC` in the video window to quit.
+**Desktop controls:** press `Q` or `ESC` in the video window to quit.
+
+---
+
+## Web dashboard
+
+The Flask server binds to `127.0.0.1` by default, so other devices cannot access it. One background worker owns the webcam and shares its latest annotated frame with all browser tabs.
+
+The browser receives only:
+
+- JPEG camera frames with detection annotations.
+- Face view, eye state, timer, alarm state, and SMS delivery state.
+- A boolean indicating whether SMS is configured.
+
+Twilio credentials and phone numbers remain inside the Python process and are never returned by the API. The dashboard loads no third-party scripts, fonts, analytics, or remote assets. Do not change the bind address to a public interface without adding authentication, HTTPS, and CSRF protection.
+
+Optional server settings can be supplied as ordinary environment variables:
+
+```bash
+CAMERA_INDEX=0 WEB_PORT=5000 .venv/bin/python web_app.py
+```
+
+Stop monitoring from the dashboard before terminating the server with `Ctrl+C`.
 
 ---
 
