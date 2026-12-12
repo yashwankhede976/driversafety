@@ -8,6 +8,7 @@ leave the Python process.
 import atexit
 import hmac
 import os
+import re
 import secrets
 import threading
 import time
@@ -27,6 +28,8 @@ class MonitoringService:
         self._stop_event = threading.Event()
         self._thread = None
         self._alarm_thread = None
+        self._session_id = 0
+        self._last_sms_attempt = None
         self._latest_jpeg = self._placeholder_frame("Monitor stopped")
         self._status = {
             "running": False,
@@ -49,7 +52,12 @@ class MonitoringService:
             detector.TWILIO_FROM,
             detector.ALERT_TO,
         )
-        return all(values) and detector.TWILIO_SID.startswith("AC")
+        return (
+            all(values)
+            and re.fullmatch(r"AC[A-Za-z0-9]{32}", detector.TWILIO_SID) is not None
+            and re.fullmatch(r"\+[1-9]\d{6,14}", detector.TWILIO_FROM) is not None
+            and re.fullmatch(r"\+[1-9]\d{6,14}", detector.ALERT_TO) is not None
+        )
 
     @staticmethod
     def _placeholder_frame(message):
@@ -82,8 +90,11 @@ class MonitoringService:
                 message="Opening camera...",
                 sms_status="idle" if self._sms_configured() else "disabled",
             )
+            self._session_id += 1
+            session_id = self._session_id
             self._thread = threading.Thread(
                 target=self._run,
+                args=(session_id,),
                 name="driver-monitor",
                 daemon=True,
             )
@@ -98,10 +109,14 @@ class MonitoringService:
                 return False
             self._stop_event.set()
 
+        self._stop_alarm()
         thread.join(timeout=3.0)
         with self._lock:
+            if thread.is_alive():
+                self._status["message"] = "Stop requested; waiting for the camera worker."
+                return False
             self._set_stopped_locked("Monitoring stopped.")
-        return True
+            return True
 
     def _set_stopped_locked(self, message):
         self._status.update(
@@ -132,10 +147,10 @@ class MonitoringService:
             alarm.join(timeout=1.0)
             self._alarm_thread = None
 
-    def _send_sms(self, closed_seconds):
+    def _send_sms(self, closed_seconds, session_id):
         sent = detector.send_sms_alert(closed_seconds)
         with self._lock:
-            if self._status["running"]:
+            if self._status["running"] and session_id == self._session_id:
                 self._status["sms_status"] = "sent" if sent else "failed"
 
     def _publish_frame(self, frame, **status):
@@ -145,7 +160,7 @@ class MonitoringService:
                 self._latest_jpeg = encoded.tobytes()
             self._status.update(status)
 
-    def _run(self):
+    def _run(self, session_id):
         camera = cv2.VideoCapture(self.camera_index)
         if not camera.isOpened():
             with self._lock:
@@ -165,7 +180,6 @@ class MonitoringService:
         closed_since = None
         alarm_active = False
         sms_attempted = False
-        last_sms_attempt = None
         frame_failures = 0
 
         try:
@@ -253,20 +267,21 @@ class MonitoringService:
 
                     if closed_duration >= detector.SMS_SECONDS and not sms_attempted:
                         sms_attempted = True
-                        cooldown_over = (
-                            last_sms_attempt is None
-                            or now - last_sms_attempt >= detector.SMS_COOLDOWN_SECONDS
-                        )
+                        with self._lock:
+                            cooldown_over = (
+                                self._last_sms_attempt is None
+                                or now - self._last_sms_attempt >= detector.SMS_COOLDOWN_SECONDS
+                            )
                         if not self._sms_configured():
                             with self._lock:
                                 self._status["sms_status"] = "disabled"
                         elif cooldown_over:
-                            last_sms_attempt = now
                             with self._lock:
+                                self._last_sms_attempt = now
                                 self._status["sms_status"] = "sending"
                             threading.Thread(
                                 target=self._send_sms,
-                                args=(closed_duration,),
+                                args=(closed_duration, session_id),
                                 name="sms-alert",
                                 daemon=True,
                             ).start()
@@ -308,6 +323,7 @@ class MonitoringService:
 
 
 app = Flask(__name__)
+app.config["TRUSTED_HOSTS"] = ["127.0.0.1", "localhost", "[::1]"]
 monitor = MonitoringService(camera_index=int(os.environ.get("CAMERA_INDEX", "0")))
 DASHBOARD_TOKEN = secrets.token_urlsafe(32)
 
