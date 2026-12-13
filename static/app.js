@@ -50,8 +50,14 @@ function render(status) {
   } else if (status.alarm_active) {
     elements.title.textContent = "Drowsiness detected";
     setStatusTone("danger");
+  } else if (status.low_light) {
+    elements.title.textContent = "Too dark";
+    setStatusTone("warning");
   } else if (!status.face_detected) {
     elements.title.textContent = "Face not detected";
+    setStatusTone("warning");
+  } else if (status.eyes === "calibrating") {
+    elements.title.textContent = "Calibrating";
     setStatusTone("warning");
   } else if (status.eyes === "open") {
     elements.title.textContent = "Driver appears alert";

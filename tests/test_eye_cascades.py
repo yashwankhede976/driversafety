@@ -38,7 +38,7 @@ class EyeCascadeTests(unittest.TestCase):
         driver_safety.EYE_CASCADE = primary
         driver_safety.EYE_GLASSES_CASCADE = FakeCascade([])
         driver_safety.detect_eyes(self.image, "left-profile")
-        self.assertEqual(primary.options["minNeighbors"], 4)
+        self.assertEqual(primary.options["minNeighbors"], 3)
 
     def test_tiny_eye_regions_are_filtered(self):
         driver_safety.EYE_CASCADE = FakeCascade([(0, 0, 29, 30), (0, 0, 31, 30)])

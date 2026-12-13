@@ -35,6 +35,7 @@ class MonitoringService:
             "running": False,
             "camera_ready": False,
             "face_detected": False,
+            "low_light": False,
             "face_view": None,
             "eyes": "unknown",
             "closed_seconds": 0.0,
@@ -123,6 +124,7 @@ class MonitoringService:
             running=False,
             camera_ready=False,
             face_detected=False,
+            low_light=False,
             face_view=None,
             eyes="unknown",
             closed_seconds=0.0,
@@ -176,6 +178,7 @@ class MonitoringService:
             self._status.update(camera_ready=True, message="Monitoring driver.")
 
         tracker = detector.FaceTracker()
+        calibrator = detector.EyeCalibrator()
         open_streak = 0
         closed_since = None
         alarm_active = False
@@ -197,13 +200,20 @@ class MonitoringService:
 
                 frame = cv2.flip(frame, 1)
                 raw_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                detection_gray = cv2.equalizeHist(raw_gray)
+                analysis_gray, detection_gray = detector.preprocess(raw_gray)
+                brightness = float(raw_gray.mean())
+                low_light = detector.too_dark(raw_gray)
 
-                detected = detector.detect_driver_face(detection_gray)
+                # A near-black frame shows nothing; treat it like "no face"
+                # so it never starts the closed-eye alarm or SMS.
+                detected = None if low_light else detector.detect_driver_face(detection_gray)
                 driver_face, cached = tracker.update(detected)
+                if low_light:
+                    driver_face = None
                 face_detected = driver_face is not None
                 face_view = None
                 raw_eyes_open = False
+                eye_state = None
 
                 if face_detected:
                     fx, fy, fw, fh, face_view = driver_face
@@ -220,21 +230,13 @@ class MonitoringService:
                         cv2.LINE_AA,
                     )
 
-                    eye_detection = detection_gray[fy : fy + fh // 2, fx : fx + fw]
-                    eye_raw = raw_gray[fy : fy + fh // 2, fx : fx + fw]
-                    eye_color = frame[fy : fy + fh // 2, fx : fx + fw]
-                    for ex, ey, ew, eh in detector.detect_eyes(eye_detection, face_view):
-                        is_open = detector.is_eye_open(eye_raw[ey : ey + eh, ex : ex + ew])
-                        raw_eyes_open = raw_eyes_open or is_open
-                        color = (40, 220, 120) if is_open else (30, 50, 240)
-                        cv2.circle(
-                            eye_color,
-                            (ex + ew // 2, ey + eh // 2),
-                            max(4, ew // 2),
-                            color,
-                            2,
-                        )
+                    eye_state, eye_boxes = detector.analyze_eyes(
+                        analysis_gray, detection_gray, driver_face, calibrator, brightness
+                    )
+                    detector.draw_eyes(frame, eye_boxes, eye_state, calibrator)
+                    raw_eyes_open = eye_state == "open"
 
+                calibrating = eye_state == "calibrating"
                 open_streak = open_streak + 1 if face_detected and raw_eyes_open else 0
                 eyes_open = open_streak >= detector.OPEN_CONFIRM_FRAMES
                 now = time.monotonic()
@@ -243,10 +245,20 @@ class MonitoringService:
                 if not face_detected:
                     closed_since = None
                     sms_attempted = False
-                    message = "Position your face in the camera view."
+                    message = (
+                        "Too dark to see your eyes. Turn on a light near your face."
+                        if low_light else "Position your face in the camera view."
+                    )
                     if alarm_active:
                         self._stop_alarm()
                         alarm_active = False
+                elif calibrating:
+                    closed_since = None
+                    sms_attempted = False
+                    message = (
+                        "Calibrating: look at the camera with your eyes open "
+                        f"({int(calibrator.progress * 100)}%)."
+                    )
                 elif eyes_open:
                     closed_since = None
                     sms_attempted = False
@@ -290,12 +302,20 @@ class MonitoringService:
                                 self._status["sms_status"] = "cooldown"
 
                 closed_seconds = now - closed_since if closed_since else 0.0
-                eyes_status = "open" if eyes_open else "closed" if face_detected else "unknown"
-                banner_color = (35, 185, 95) if eyes_open else (30, 80, 230)
+                if low_light:
+                    eyes_status, banner, banner_color = "unknown", "TOO DARK", (0, 165, 255)
+                elif not face_detected:
+                    eyes_status, banner, banner_color = "unknown", "NO FACE", (30, 80, 230)
+                elif calibrating:
+                    eyes_status, banner, banner_color = "calibrating", "CALIBRATING", (0, 210, 255)
+                elif eyes_open:
+                    eyes_status, banner, banner_color = "open", "EYES OPEN", (35, 185, 95)
+                else:
+                    eyes_status, banner, banner_color = "closed", "EYES CLOSED", (30, 80, 230)
                 cv2.rectangle(frame, (0, 0), (frame.shape[1], 42), (15, 22, 35), -1)
                 cv2.putText(
                     frame,
-                    "EYES OPEN" if eyes_open else "EYES CLOSED" if face_detected else "NO FACE",
+                    banner,
                     (14, 29),
                     cv2.FONT_HERSHEY_DUPLEX,
                     0.72,
@@ -309,6 +329,7 @@ class MonitoringService:
                     running=True,
                     camera_ready=True,
                     face_detected=face_detected,
+                    low_light=low_light,
                     face_view=face_view,
                     eyes=eyes_status,
                     closed_seconds=round(closed_seconds, 1),

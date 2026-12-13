@@ -10,6 +10,7 @@ Controls:  Q / ESC to quit
 """
 
 import cv2
+import numpy as np
 import time
 import threading
 import sys
@@ -87,6 +88,41 @@ if any(cascade.empty() for cascade in (
     raise RuntimeError("Cascade files not found. Check OpenCV installation.")
 
 
+
+
+# ─────────────────────────────────────────────────────────────
+#  Low-light preprocessing
+# ─────────────────────────────────────────────────────────────
+TARGET_BRIGHTNESS = 110.0   # mean grey level that dark frames are lifted toward
+_CLAHE = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+
+
+def brighten(gray, target=TARGET_BRIGHTNESS):
+    """Lift dark frames with a gamma curve; leave bright frames unchanged.
+
+    A gamma curve brightens shadows more than highlights, so a face in a dark
+    car keeps its shape instead of being flattened. Bright frames are returned
+    as-is.
+    """
+    mean = max(float(gray.mean()), 1.0)
+    if mean >= target:
+        return gray
+    gamma = np.log(target / 255.0) / np.log(mean / 255.0)
+    gamma = min(max(gamma, 0.2), 1.0)
+    lut = ((np.arange(256) / 255.0) ** gamma * 255.0).astype(np.uint8)
+    return cv2.LUT(gray, lut)
+
+
+def preprocess(gray):
+    """Return (analysis_gray, detection_gray) for one grayscale frame.
+
+    analysis_gray: brightened only, used for the eye-openness pixel check.
+    detection_gray: brightened plus local contrast (CLAHE), used by the Haar
+    cascades. CLAHE works per tile, so it copes with a face lit from one side
+    far better than a whole-frame histogram equalization.
+    """
+    analysis = brighten(gray)
+    return analysis, _CLAHE.apply(analysis)
 
 
 def _largest_box(boxes):
@@ -197,7 +233,7 @@ def detect_eyes(face_gray, face_view="frontal"):
     """Detect visible eyes, with profile and eyeglasses fallbacks."""
     options = dict(
         scaleFactor=1.1,
-        minNeighbors=4 if face_view != "frontal" else 6,
+        minNeighbors=3 if face_view != "frontal" else 4,
         minSize=(30, 30),
         flags=cv2.CASCADE_SCALE_IMAGE,
     )
@@ -244,9 +280,152 @@ def is_eye_open(eye_patch):
 
 
 # ─────────────────────────────────────────────────────────────
+#  Eye search band + per-driver calibration
+#
+#  The Haar face box starts high on the forehead, so the eyes sit
+#  around 20–65 % of its height, not in the top half. At normal
+#  distance an eye is only ~20 px wide, so the band is enlarged
+#  before the eye cascade runs.
+#
+#  Fixed open/closed thresholds fail under dim light and glasses
+#  glare. Instead, the first frames after monitoring starts record
+#  the driver's own open-eye contrast. Later an eye counts as open
+#  while its contrast stays near that baseline.
+# ─────────────────────────────────────────────────────────────
+EYE_BAND_TOP = 0.20               # fraction of face height
+EYE_BAND_BOTTOM = 0.65
+EYE_UPSCALE = 2.0                 # enlarge the band before eye detection
+CALIBRATION_FRAMES = 20           # eye-visible frames used to learn the baseline
+EYE_OPEN_CONTRAST_RATIO = 0.80    # open if contrast >= baseline * ratio
+LOW_LIGHT_BRIGHTNESS = 10.0       # below this mean grey level eyes can't be judged
+RECALIBRATE_BRIGHTNESS_FACTOR = 2.0  # recalibrate if light changes by this factor
+
+
+def too_dark(gray):
+    """True when the camera image is too dark to judge the eyes at all."""
+    return float(gray.mean()) < LOW_LIGHT_BRIGHTNESS
+
+
+def find_eyes(detection_gray, face):
+    """Return eye boxes (x, y, w, h) in frame coordinates for a face."""
+    fx, fy, fw, fh, face_view = face
+    y0 = fy + int(fh * EYE_BAND_TOP)
+    y1 = fy + int(fh * EYE_BAND_BOTTOM)
+    band = detection_gray[y0:y1, fx:fx + fw]
+    if band.size == 0:
+        return []
+    enlarged = cv2.resize(band, None, fx=EYE_UPSCALE, fy=EYE_UPSCALE,
+                          interpolation=cv2.INTER_CUBIC)
+    boxes = []
+    for ex, ey, ew, eh in detect_eyes(enlarged, face_view):
+        boxes.append((
+            fx + int(ex / EYE_UPSCALE),
+            y0 + int(ey / EYE_UPSCALE),
+            max(1, int(ew / EYE_UPSCALE)),
+            max(1, int(eh / EYE_UPSCALE)),
+        ))
+    return boxes
+
+
+def eye_contrast(patch):
+    """Intensity spread in the centre of an eye patch (iris vs. sclera/skin)."""
+    if patch is None or patch.size == 0:
+        return 0.0
+    h, w = patch.shape[:2]
+    center = patch[int(h * 0.20):int(h * 0.80), int(w * 0.15):int(w * 0.85)]
+    return float((center if center.size else patch).std())
+
+
+class EyeCalibrator:
+    """Learn the driver's open-eye contrast, then classify against it."""
+
+    def __init__(self, frames=CALIBRATION_FRAMES, ratio=EYE_OPEN_CONTRAST_RATIO,
+                 brightness_factor=RECALIBRATE_BRIGHTNESS_FACTOR):
+        self.frames = frames
+        self.ratio = ratio
+        self.brightness_factor = brightness_factor
+        self._samples = []
+        self._brightness = []
+        self.baseline = None
+        self.baseline_brightness = None
+
+    @property
+    def calibrated(self):
+        return self.baseline is not None
+
+    @property
+    def progress(self):
+        return 1.0 if self.calibrated else len(self._samples) / self.frames
+
+    def reset(self):
+        self._samples.clear()
+        self._brightness.clear()
+        self.baseline = None
+        self.baseline_brightness = None
+
+    def _lighting_changed(self, brightness):
+        if brightness is None or not self.baseline_brightness:
+            return False
+        ratio = max(brightness, 1.0) / max(self.baseline_brightness, 1.0)
+        return ratio > self.brightness_factor or ratio < 1.0 / self.brightness_factor
+
+    def classify(self, contrasts, brightness=None):
+        """Return "open", "closed", or "calibrating" for one frame.
+
+        contrasts: eye_contrast() of every eye box found in the frame.
+        brightness: mean grey level of the raw frame. Eye contrast scales
+        with light, so a large lighting change restarts calibration.
+        No eye boxes counts as closed, because the cascade often loses
+        an eye once the lid shuts.
+        """
+        if self.calibrated and self._lighting_changed(brightness):
+            self.reset()
+        if not self.calibrated:
+            if contrasts:
+                self._samples.append(max(contrasts))
+                if brightness is not None:
+                    self._brightness.append(brightness)
+                if len(self._samples) >= self.frames:
+                    self.baseline = float(np.median(self._samples))
+                    if self._brightness:
+                        self.baseline_brightness = float(np.median(self._brightness))
+            return "calibrating"
+        if not contrasts:
+            return "closed"
+        return "open" if max(contrasts) >= self.baseline * self.ratio else "closed"
+
+
+def analyze_eyes(analysis_gray, detection_gray, face, calibrator, brightness=None):
+    """Find eyes on a face and classify them.
+
+    Returns (state, boxes): state is "open", "closed" or "calibrating";
+    boxes is a list of (x, y, w, h, contrast) in frame coordinates.
+    brightness is the raw frame's mean grey level (see EyeCalibrator).
+    """
+    boxes = []
+    for x, y, w, h in find_eyes(detection_gray, face):
+        boxes.append((x, y, w, h, eye_contrast(analysis_gray[y:y + h, x:x + w])))
+    state = calibrator.classify([b[4] for b in boxes], brightness)
+    return state, boxes
+
+
+def draw_eyes(frame, boxes, state, calibrator):
+    """Circle each eye: green open, red closed, yellow while calibrating."""
+    for x, y, w, h, contrast in boxes:
+        if state == "calibrating":
+            color = (0, 210, 255)
+        elif calibrator.baseline and contrast >= calibrator.baseline * calibrator.ratio:
+            color = (40, 220, 120)
+        else:
+            color = (30, 50, 240)
+        cv2.circle(frame, (x + w // 2, y + h // 2), max(4, w // 2), color, 2)
+
+
+# ─────────────────────────────────────────────────────────────
 #  HUD overlay
 # ─────────────────────────────────────────────────────────────
-def draw_hud(frame, face_detected, eyes_open, closed_secs, alarm_on, sms_status):
+def draw_hud(frame, face_detected, eyes_open, closed_secs, alarm_on, sms_status,
+             low_light=False, calibrating=False):
     h, w = frame.shape[:2]
 
     # Top dark banner
@@ -258,9 +437,15 @@ def draw_hud(frame, face_detected, eyes_open, closed_secs, alarm_on, sms_status)
     if alarm_on:
         label = "WARNING: EYES CLOSED!"
         color = (0, 0, 255)
+    elif low_light:
+        label = "Too Dark - Add Light"
+        color = (0, 165, 255)
     elif not face_detected:
         label = "Face Not Detected"
         color = (0, 165, 255)
+    elif calibrating:
+        label = "Calibrating - Eyes Open"
+        color = (0, 210, 255)
     elif eyes_open:
         label = "Eyes Open - Safe"
         color = (0, 220, 80)
@@ -290,7 +475,7 @@ def draw_hud(frame, face_detected, eyes_open, closed_secs, alarm_on, sms_status)
         cv2.rectangle(frame, (0, 0), (w, h), (0, 0,230), 8)
 
     # Bottom progress bar (counts toward alarm)
-    if face_detected and not eyes_open and not alarm_on:
+    if face_detected and not calibrating and not eyes_open and not alarm_on:
         ratio     = min(closed_secs / ALARM_SECONDS, 1.0)
         bar_w     = int(w * ratio)
         bar_color = (0, int(200 * (1 - ratio)), 200) if ratio < 0.5 else (0, 0, 220)
@@ -341,6 +526,8 @@ def main():
     open_frame_streak = 0
     frame_failures = 0
     face_tracker = FaceTracker()
+    eye_calibrator = EyeCalibrator()
+    print("Calibrating: look at the camera with your eyes open for a moment.")
 
     while True:
         ret, frame = cap.read()
@@ -358,13 +545,20 @@ def main():
 
         frame = cv2.flip(frame, 1)
         raw_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        detection_gray = cv2.equalizeHist(raw_gray)
+        analysis_gray, detection_gray = preprocess(raw_gray)
+        brightness = float(raw_gray.mean())
+        low_light = too_dark(raw_gray)
 
         # ── Detect face + eyes ────────────────────────────────
-        detected_face = detect_driver_face(detection_gray)
+        # A near-black frame shows nothing; treat it like "no face" so it
+        # never starts the closed-eye alarm or SMS.
+        detected_face = None if low_light else detect_driver_face(detection_gray)
         driver_face, using_cached_face = face_tracker.update(detected_face)
+        if low_light:
+            driver_face = None
         face_detected = driver_face is not None
         raw_eyes_open = False
+        eye_state = None
 
         # Track only the largest face, which is normally the driver closest
         # to the camera. A passenger must not reset the driver's timer.
@@ -375,19 +569,15 @@ def main():
             cv2.putText(frame, view_label, (fx, max(20, fy - 8)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (100, 200, 255), 1, cv2.LINE_AA)
 
-            eye_detection = detection_gray[fy : fy + fh // 2, fx : fx + fw]
-            eye_raw = raw_gray[fy : fy + fh // 2, fx : fx + fw]
-            eye_color = frame[fy : fy + fh // 2, fx : fx + fw]
+            eye_state, eye_boxes = analyze_eyes(
+                analysis_gray, detection_gray, driver_face, eye_calibrator, brightness
+            )
+            draw_eyes(frame, eye_boxes, eye_state, eye_calibrator)
+            raw_eyes_open = eye_state == "open"
 
-            eyes = detect_eyes(eye_detection, face_view)
-            for (ex, ey, ew, eh) in eyes:
-                patch = eye_raw[ey : ey + eh, ex : ex + ew]
-                is_open = is_eye_open(patch)
-                raw_eyes_open = raw_eyes_open or is_open
-                color = (0, 255, 100) if is_open else (0, 0, 255)
-                cv2.circle(eye_color, (ex + ew // 2, ey + eh // 2), ew // 2, color, 2)
-
-        if face_detected and raw_eyes_open:
+        if eye_state == "calibrating":
+            open_frame_streak = 0
+        elif face_detected and raw_eyes_open:
             open_frame_streak += 1
         else:
             open_frame_streak = 0
@@ -412,8 +602,8 @@ def main():
                 alarm_thread.stop()
                 alarm_thread = None
                 alarm_active = False
-        elif eyes_detected:
-            # ── Eyes OPEN → reset after consecutive confirmations ──
+        elif eyes_detected or eye_state == "calibrating":
+            # ── Eyes OPEN (or still calibrating) → no closed-eye timer ──
             eyes_closed_since = None
             sms_attempted_this_closure = False
             if sms_status not in ("sending", "sent", "failed"):
@@ -460,7 +650,8 @@ def main():
 
         # ── Draw HUD ──────────────────────────────────────────
         closed_secs = (now - eyes_closed_since) if eyes_closed_since else 0.0
-        draw_hud(frame, face_detected, eyes_detected, closed_secs, alarm_active, sms_status)
+        draw_hud(frame, face_detected, eyes_detected, closed_secs, alarm_active, sms_status,
+                 low_light=low_light, calibrating=eye_state == "calibrating")
 
         cv2.imshow("Driver Safety Monitor", frame)
 
