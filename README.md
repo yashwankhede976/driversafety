@@ -359,6 +359,18 @@ Daemon threads end automatically when the program exits.
 
 ---
 
+## FAQ
+
+**Do I need Twilio?** No. Without credentials the app still detects, shows the dashboard and sounds the alarm. Only the SMS step is skipped.
+
+**Why does it say "Calibrating" at the start?** It learns how your open eyes look in the current light. Keep your eyes open and look at the camera for about a second.
+
+**Can I use an external webcam?** Yes. Set `CAMERA_INDEX=1` (or the right index) before running `web_app.py`.
+
+**Does it work at night?** Only with enough light on your face. An ordinary webcam cannot see in the dark.
+
+---
+
 ## Troubleshooting
 
 | Problem | Fix |
