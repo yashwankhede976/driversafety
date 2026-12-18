@@ -333,6 +333,15 @@ Daemon threads end automatically when the program exits.
 
 ---
 
+## Privacy
+
+- Video is processed on your computer. Frames are never saved or uploaded.
+- The dashboard binds to `127.0.0.1` and rejects other hostnames.
+- Twilio credentials live in `.env`, which is git-ignored. They are never sent to the browser.
+- The only network call the app makes is the Twilio request when an SMS alert fires.
+
+---
+
 ## Limitations
 
 - **Heuristic openness check.** The dark threshold adapts to brightness, but contrast and ratio limits remain hand-tuned. Results still depend on camera quality, lighting, and face distance.
