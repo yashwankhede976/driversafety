@@ -6,7 +6,18 @@ It uses classic computer vision (OpenCV Haar cascades plus a pixel-based eye-ope
 
 ---
 
-## Table of contents
+## Quick start
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+cp .env.example .env          # optional: only needed for SMS alerts
+.venv/bin/python web_app.py   # then open http://127.0.0.1:5000
+```
+
+---
+
+## Table of content
 
 1. [Features](#features)
 2. [How it works](#how-it-works)
@@ -46,21 +57,19 @@ For every camera frame the program runs this pipeline:
 Camera frame
    │
    ▼
-Mirror flip → Grayscale → Low-light boost (gamma) → Local contrast (CLAHE)
-   │       (near-black frame → "Too dark", nothing else runs)
+Mirror flip → Grayscale → Histogram equalization
    │
    ▼
 Frontal face detection; profile fallback for left/right views
    │
    ▼
-Select largest face → take the eye band (20–65 % of face height), enlarge 2×
+Select largest face → take its upper half (the eye region)
    │
    ▼
 Eye detection (Haar cascade) → filter out tiny detections
    │
    ▼
-First ~1 s: learn the driver's open-eye contrast (calibration)
-After that: eye open if its contrast is near that baseline
+Open/closed check on each eye patch (contrast + dark-pixel ratio)
    │
    ▼
 Are open eyes confirmed for 3 consecutive frames?
@@ -95,39 +104,36 @@ Parameters used in the code:
 | Use | `scaleFactor` | `minNeighbors` | `minSize` |
 |---|---|---|---|
 | Frontal/profile face | 1.2 | 5 | (120, 120) |
-| Frontal eye (on 2× band) | 1.1 | 4 | (30, 30) |
-| Profile eye (on 2× band) | 1.1 | 3 | (30, 30) |
+| Frontal eye | 1.1 | 6 | (30, 30) |
+| Profile eye | 1.1 | 4 | (30, 30) |
 
 - **Multi-scale sliding window.** The detector slides a window over the image and repeats at several image scales. `scaleFactor` is the size step between scales.
 - **Neighbor grouping (a form of non-maximum suppression).** True objects produce many overlapping detections. `minNeighbors` keeps only candidates supported by enough overlapping hits, which removes false positives.
 
-### 2. Low-light preprocessing
+### 2. Histogram equalization
 
-`preprocess()` in `driver_safety.py` turns each grayscale frame into two images:
-
-- **Brightened frame.** A gamma curve lifts dark frames toward a mean grey level of 110 (`TARGET_BRIGHTNESS`). Gamma brightens shadows more than highlights, so a face in a dark room keeps its shape. Frames that are already bright are left unchanged. This image is used to measure eye contrast.
-- **Detection frame.** The brightened frame plus CLAHE (contrast-limited adaptive histogram equalization). CLAHE works on small tiles, so it handles a face lit from one side better than equalizing the whole frame. The Haar cascades run on this image.
-
-If the raw frame's mean brightness is below 10 (`LOW_LIGHT_BRIGHTNESS`), the app reports "Too dark" and skips detection. This stops a black frame from being read as closed eyes, which would start the alarm and the SMS.
+`cv2.equalizeHist` is applied to a copy of the grayscale frame used by the Haar detectors. It spreads the intensity histogram so detection is less sensitive to dim or uneven lighting. Eye openness is measured from the original grayscale patch; equalizing a small patch can turn ordinary skin texture into misleading high contrast.
 
 ### 3. Region-of-interest (ROI) restriction
 
-The eye detector searches only the **eye band**: 20 % to 65 % of the face box height (`EYE_BAND_TOP`, `EYE_BAND_BOTTOM`). The Haar face box starts high on the forehead, so the top half of the box is mostly forehead. The band is enlarged 2× (`EYE_UPSCALE`) before the eye cascade runs, because at normal laptop distance an eye is only about 20 px wide. Restricting the search does two things:
+The eye detector searches only the **upper half of the detected face box** (`fy : fy + fh // 2`). This does two things:
 - It speeds up detection by searching a smaller area.
 - It removes false eye detections on the nose and mouth.
 
-### 4. Eye-openness classification (per-driver calibration)
+### 4. Eye-openness classification (pixel-statistics heuristic)
 
-The Haar eye cascade finds the eye **region**. It does not tell open from closed. Fixed open/closed thresholds failed in testing: in a dim room with glare on glasses, open eyes never passed them.
+The Haar eye cascade finds the eye **region**. It does not tell open from closed, and it often still detects a closed eye. `is_eye_open()` in `driver_safety.py` analyzes the pixels inside each detected region:
 
-Instead, `EyeCalibrator` in `driver_safety.py` learns each driver's own open-eye look:
+1. Keep the original grayscale eye patch so its intensity distribution remains meaningful.
+2. Crop to the central band (rows 20% to 80%, columns 15% to 85%), where the iris and pupil are. This ignores eyebrow and shadow pixels at the edges.
+3. Compute two measures:
+   - **Contrast:** the standard deviation of pixel intensity. An open eye has a bright sclera next to a dark iris, so the value is high. A closed eye is a fairly uniform patch of skin, so the value is low.
+   - **Dark-pixel ratio:** the fraction below a threshold derived from the patch brightness. This adapts to bright and dim scenes while looking for the iris or pupil.
+4. The eye counts as **open** only if both measures pass their thresholds:
+   - `EYE_STDDEV_MIN = 22.0`
+   - `EYE_DARK_RATIO_MIN = 0.045`
 
-1. For each eye box, compute the **contrast**: the standard deviation of pixel intensity in the centre of the patch. An open eye has a dark iris next to brighter sclera and skin, so its contrast is higher than a closed lid's.
-2. **Calibration.** For the first 20 frames in which an eye is found (`CALIBRATION_FRAMES`, about 1 second), record the contrast. The median becomes the driver's baseline. During calibration the HUD shows "Calibrating" and the closed-eye timer does not run, so **keep your eyes open and look at the camera right after starting**.
-3. **Classification.** After calibration, an eye counts as **open** when its contrast is at least 80 % of the baseline (`EYE_OPEN_CONTRAST_RATIO`). A frame with no eye found counts as closed, because the cascade often loses an eye once the lid shuts.
-4. **Lighting changes.** Contrast rises and falls with light, so if the frame brightness changes by more than 2× from calibration (`RECALIBRATE_BRIGHTNESS_FACTOR`), calibration restarts automatically.
-
-This is a hand-tuned detector, not a trained neural network. Brief detector gaps reuse the last face box for up to eight frames so a head turn does not immediately reset monitoring.
+This is a hand-tuned multi-view detector, not a trained neural network. The thresholds may need adjusting for your camera and lighting (see [Configuration](#configuration)). Brief detector gaps reuse the last face box for up to eight frames so a head turn does not immediately reset monitoring.
 
 ### 5. Time-based state machine (drowsiness logic)
 
@@ -259,20 +265,14 @@ All settings are constants near the top of `driver_safety.py`.
 | `BEEP_DURATION` | `400` | Length of each beep in ms |
 | `BEEP_PAUSE` | `100` | Pause between beeps in ms |
 | `MIN_EYE_AREA` | `900` | Minimum eye box area in px². Smaller detections are ignored |
-| `TARGET_BRIGHTNESS` | `110` | Mean grey level that dark frames are brightened toward |
-| `LOW_LIGHT_BRIGHTNESS` | `10` | Below this mean grey level the frame is reported as too dark |
-| `EYE_BAND_TOP` / `EYE_BAND_BOTTOM` | `0.20` / `0.65` | Part of the face box height searched for eyes |
-| `EYE_UPSCALE` | `2.0` | Enlargement of the eye band before eye detection |
-| `CALIBRATION_FRAMES` | `20` | Eye-visible frames used to learn the open-eye baseline |
-| `EYE_OPEN_CONTRAST_RATIO` | `0.80` | An eye is open if its contrast is at least this fraction of the baseline |
-| `RECALIBRATE_BRIGHTNESS_FACTOR` | `2.0` | Recalibrate when frame brightness changes by more than this factor |
+| `EYE_STDDEV_MIN` | `22.0` | Minimum contrast for an eye to count as open |
+| `EYE_DARK_RATIO_MIN` | `0.045` | Minimum fraction of dark pixels for an eye to count as open |
 | `OPEN_CONFIRM_FRAMES` | `3` | Consecutive open-eye frames required to clear an alert |
 | `SMS_COOLDOWN_SECONDS` | `300` | Minimum time between SMS attempts |
 
 **Tuning the openness check:**
-- Closed eyes still look open: raise `EYE_OPEN_CONTRAST_RATIO` (for example 0.85).
-- Open eyes are wrongly seen as closed: lower it (for example 0.70).
-- Either way, make sure your eyes were open during calibration. Stop and start monitoring to recalibrate.
+- Closed eyes still look open: raise `EYE_DARK_RATIO_MIN` (for example 0.06) and/or `EYE_STDDEV_MIN`.
+- Open eyes are wrongly seen as closed: lower them.
 
 ---
 
@@ -306,13 +306,10 @@ To send real SMS messages:
 |---|---|
 | Green text "Eyes Open - Safe" | Open eyes confirmed across three frames |
 | Orange text "Eyes Closed N.Ns" | Eyes closed, alarm not yet started |
-| Yellow text "Calibrating - Eyes Open" | Learning your open-eye baseline (about 1 s) |
-| Orange text "Too Dark - Add Light" | Frame too dark to judge the eyes |
-| Red text "WARNING: EYES CLOSED!" | Alarm active |
+| Red text "WAKE UP! EYES CLOSED!" | Alarm active |
 | Light blue box | Detected face |
 | Green circle on an eye | Eye classified as open |
 | Red circle on an eye | Eye region found but classified as closed |
-| Yellow circle on an eye | Eye found during calibration |
 | Bottom progress bar and "Alarm in N.Ns" | Countdown to the alarm |
 | Top-right badge | Shows the SMS threshold, sending, sent, failed, or cooldown state |
 | Flashing red border | Alarm is sounding |
@@ -338,10 +335,8 @@ Daemon threads end automatically when the program exits.
 
 ## Limitations
 
-- **Heuristic openness check.** The open-eye baseline is learned per driver, but it assumes the eyes were open during calibration. Results still depend on camera quality, lighting, and face distance.
+- **Heuristic openness check.** The dark threshold adapts to brightness, but contrast and ratio limits remain hand-tuned. Results still depend on camera quality, lighting, and face distance.
 - **Sunglasses and heavy glasses glare** can hide the eyes and cause false "closed" readings.
-- **Distance.** Faces narrower than 120 px in the 640×480 frame are ignored. Sit about an arm's length from the camera. Across a room, or with a hand or cup covering the face, no face is found.
-- **Very dark rooms.** Brightening helps, but a webcam cannot see a face in near-darkness. Real driver monitors use infrared cameras.
 - **Limited profile range.** Left and right profiles are supported, but extreme rotation, a fully turned-away head, or an occluded visible eye can still produce "Face Not Detected".
 - **Limited smoothing.** Opening requires three consecutive positive frames, but the heuristic can still be affected by camera noise and lighting.
 - **Not a certified safety device.** This is an educational project. Do not rely on it as the only safeguard against drowsy driving.
@@ -363,7 +358,4 @@ Daemon threads end automatically when the program exits.
 | `RuntimeError: Cascade files not found` | Install OpenCV 4.x: `pip install "opencv-python<5"`. |
 | `SMS alerts are DISABLED` at startup | Create `.env` from `.env.example` and fill in all four Twilio values. |
 | No sound on macOS | Check system volume. The shim uses `/System/Library/Sounds/Ping.aiff` through `afplay`. |
-| Closed eyes still read as open (or the reverse) | Restart monitoring with your eyes open to recalibrate. If it persists, adjust `EYE_OPEN_CONTRAST_RATIO` (see [Configuration](#configuration)). |
-| "Face not detected" while you are in view | Sit about an arm's length from the camera, face it directly, and keep your hands away from your face. |
-| "Too dark" | Turn on a light in front of you. Light behind you leaves your face in shadow. |
-| SMS status shows "Failed" | On a Twilio trial account, verify the `ALERT_TO` number in the Twilio console. Also check the SID and token in `.env`. |
+| Closed eyes still read as open (or the reverse) | Adjust `EYE_STDDEV_MIN` and `EYE_DARK_RATIO_MIN` (see [Configuration](#configuration)). |
