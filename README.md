@@ -352,6 +352,10 @@ Daemon threads end automatically when the program exits.
 
 ### Possible improvements
 
+- Infrared camera support for night driving.
+- A trained eye-state model to replace the contrast heuristic.
+- Saving a per-driver calibration so it need not be repeated each session.
+
 - Eye Aspect Ratio (EAR) from facial landmarks (MediaPipe or dlib), which is the standard method for blink and drowsiness detection.
 - A small CNN trained to classify open and closed eyes.
 - Yawn and head-pose (nodding) detection.
