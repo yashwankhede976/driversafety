@@ -375,6 +375,7 @@ Daemon threads end automatically when the program exits.
 
 | Problem | Fix |
 |---|---|
+| Camera works in another app but not here | Only one app can use the camera at a time. Close the other app, or set `CAMERA_INDEX` to another camera. |
 | `Cannot open camera.` | Grant camera permission to your terminal app and make sure no other app is using the camera. |
 | `RuntimeError: Cascade files not found` | Install OpenCV 4.x: `pip install "opencv-python<5"`. |
 | `SMS alerts are DISABLED` at startup | Create `.env` from `.env.example` and fill in all four Twilio values. |
