@@ -17,7 +17,7 @@ cp .env.example .env          # optional: only needed for SMS alerts
 
 ---
 
-## Table of content
+## Table of contents
 
 1. [Features](#features)
 2. [How it works](#how-it-works)
