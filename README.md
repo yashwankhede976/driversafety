@@ -387,6 +387,8 @@ Daemon threads end automatically when the program exits.
 
 **Does it work at night?** Only with enough light on your face. An ordinary webcam cannot see in the dark.
 
+**Is there a desktop version?** Yes. Run `.venv/bin/python run.py` to use the OpenCV window instead of the web dashboard. Press `Q` or `ESC` to quit.
+
 ---
 
 ## Troubleshooting
