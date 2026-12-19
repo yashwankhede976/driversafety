@@ -15,6 +15,8 @@ cp .env.example .env          # optional: only needed for SMS alerts
 .venv/bin/python web_app.py   # then open http://127.0.0.1:5000
 ```
 
+Press **Start monitoring**, then keep your eyes open and look at the camera for about a second while it calibrates.
+
 ---
 
 ## Table of contents
