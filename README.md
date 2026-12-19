@@ -2,7 +2,7 @@
 
 A real-time driver drowsiness detector. It watches the driver through a webcam. If the driver's eyes stay closed too long, it sounds an alarm and can send an SMS alert through Twilio.
 
-It uses classic computer vision (OpenCV Haar cascades plus a pixel-based eye-openness check). It does not use deep learning or a GPU, so it runs on an ordinary laptop.
+It uses classic computer vision (OpenCV Haar cascades plus a per-driver eye-contrast calibration). It does not use deep learning or a GPU, so it runs on an ordinary laptop.
 
 ---
 
