@@ -49,6 +49,18 @@ cp .env.example .env          # optional: only needed for SMS alerts
 
 ---
 
+## Tech stack
+
+| Part | Technology |
+|---|---|
+| Detection | Python, OpenCV Haar cascades, NumPy |
+| Dashboard backend | Flask (local server, MJPEG video stream) |
+| Dashboard frontend | HTML, CSS and plain JavaScript, no external assets |
+| SMS alerts | Twilio |
+| Tests | Python `unittest` |
+
+---
+
 ## How it works
 
 For every camera frame the program runs this pipeline:
