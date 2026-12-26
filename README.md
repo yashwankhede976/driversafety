@@ -102,6 +102,23 @@ If no face is found, the HUD reports "Face Not Detected" and clears the closed-e
 
 ## Algorithms used
 
+### Accurate mode: landmark eye state
+
+`landmark_eyes.py` runs MediaPipe's Face Landmarker, which returns 478 face landmarks and blendshape scores for each video frame. Two numbers decide whether the eyes are closed:
+
+- **Eye aspect ratio (EAR).** Eyelid opening divided by eye width, from six landmarks per eye: `(|p2-p6| + |p3-p5|) / (2 * |p1-p4|)`. It measures the eye's shape, so it does not depend on skin tone, glare on glasses, or how dark the iris looks.
+- **Blink score.** The model's `eyeBlinkLeft` and `eyeBlinkRight` outputs, averaged. They respond to the eyelid directly.
+
+Measured on live video, open eyes read EAR about 0.27 to 0.36 and blink score below 0.12. Shut eyes read EAR about 0.03 and blink score about 0.7. The two clusters are far apart, so the thresholds are not delicate.
+
+A small filter with **hysteresis** turns the numbers into a state. Eyes close when blink score is above 0.55 or EAR is below 0.12. They reopen only when blink score is below 0.35 and EAR is above 0.18. A half-closed lid therefore cannot flicker between states. If landmarks drop out for a few frames (a quick head turn), the last state is held instead of flipping.
+
+Head turn is estimated from the nose position between the cheeks and labeled frontal, left-profile or right-profile. Raw frames are fed to the model. Brightening them first was tested and made detection worse in very dark frames, because it amplifies noise.
+
+**Where it does not help.** The model needs to see the face. A hand over the face, a head turned far away, or a room too dark for the webcam still gives no result, and the app reports that instead of guessing.
+
+The sections below describe the Haar method used in basic mode and as the fallback.
+
 ### 1. Viola-Jones object detection (Haar cascade classifiers)
 
 Face detection uses `haarcascade_frontalface_default.xml` first. If it finds nothing, `haarcascade_profileface.xml` scans the frame and a mirrored copy, covering left and right profiles. Eye detection uses `haarcascade_eye.xml`, with `haarcascade_eye_tree_eyeglasses.xml` as a fallback. All detectors call `cv2.CascadeClassifier.detectMultiScale`. The cascade method combines four ideas:
@@ -168,6 +185,24 @@ The SMS worker returns its result through a thread-safe queue. The HUD distingui
 - `cv2.cvtColor(..., COLOR_BGR2GRAY)`: grayscale conversion for the detectors.
 - `cv2.addWeighted`: alpha blending, used to draw the translucent dark banner behind the status text.
 - Drawing primitives (`rectangle`, `circle`, `putText`) for the face box, eye markers, progress bar, and badges.
+
+---
+
+## Measured accuracy
+
+Run `python evaluate_eyes.py --timeline` to measure your own camera. It speaks cues ("close your eyes now"), records what the detector reports, fits one global reaction lag, and prints how many closed and open frames were classified correctly.
+
+Results on the author's setup (one person with glasses, a laptop webcam, a dimly lit room):
+
+| Mode | Closed eyes detected | Open eyes detected | Accuracy |
+|---|---|---|---|
+| Accurate (landmarks), run 1 | 131 / 300 | 435 / 450 | 75.5% |
+| Accurate (landmarks), run 2 | 275 / 300 | 445 / 450 | 96.0% |
+| Basic (Haar cascades) | 67 / 300 | 326 / 342 | 61.2% |
+
+Run 1 was weaker than run 2 on the same camera. A per-second timeline was not recorded for run 1, so the cause is not confirmed. Run 2's timeline shows the state switching about 1.4 seconds after each cue, which is the reaction time. In basic mode, 108 frames also produced no result (no face or still calibrating).
+
+Treat these as one person's measurements, not a benchmark. They cover one face, one camera, and one lighting condition, with about 150 closed-eye frames per mode per window. Other people, cameras, sunglasses and darker rooms are untested.
 
 ---
 
@@ -311,7 +346,9 @@ All settings are constants near the top of `driver_safety.py`.
 | `OPEN_CONFIRM_FRAMES` | `3` | Consecutive open-eye frames required to clear an alert |
 | `SMS_COOLDOWN_SECONDS` | `300` | Minimum time between SMS attempts |
 
-**Tuning the openness check:**
+**Accurate mode thresholds** are constants at the top of `landmark_eyes.py`: `BLINK_CLOSE` (0.55), `BLINK_OPEN` (0.35), `EAR_CLOSE` (0.12), `EAR_OPEN` (0.18) and `FRONTAL_RANGE` (0.35 to 0.65). The defaults sit well inside the gap between the open and closed clusters, so they rarely need changing.
+
+**Tuning the basic (Haar) openness check:**
 - Closed eyes still look open: raise `EYE_DARK_RATIO_MIN` (for example 0.06) and/or `EYE_STDDEV_MIN`.
 - Open eyes are wrongly seen as closed: lower them.
 
