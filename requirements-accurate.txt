@@ -1,0 +1,7 @@
+# Accurate mode: landmark-based eye detection.
+# Install into a FRESH virtual environment. MediaPipe depends on
+# opencv-contrib-python, which conflicts with opencv-python from
+# requirements.txt because both provide the same `cv2` module.
+mediapipe>=1.3,<2
+twilio
+Flask>=3.1,<4
