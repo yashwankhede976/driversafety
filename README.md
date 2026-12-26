@@ -15,7 +15,7 @@ cp .env.example .env          # optional: only needed for SMS alerts
 .venv/bin/python web_app.py   # then open http://127.0.0.1:5000
 ```
 
-Press **Start monitoring**, then keep your eyes open and look at the camera for about a second while it calibrates.
+Press **Start monitoring**. This installs the basic (Haar) mode. For the much more accurate landmark mode, follow [Accurate mode](#accurate-mode-recommended) below.
 
 ---
 
@@ -175,13 +175,18 @@ The SMS worker returns its result through a thread-safe queue. The HUD distingui
 
 ```
 driverSafety/
-├── driver_safety.py   # Detection, eye scoring, alarms, SMS, and desktop HUD
+├── driver_safety.py   # Haar detection, alarms, SMS, and the desktop loop
+├── landmark_eyes.py   # Landmark eye-state detector (eye aspect ratio + blink scores)
+├── analyzer.py        # Picks landmark or Haar detection and returns one result type
+├── download_model.py  # Fetches and verifies the landmark model
+├── evaluate_eyes.py   # Guided open/closed test that reports accuracy on your camera
 ├── web_app.py         # Local Flask server, camera worker, status API, and MJPEG stream
 ├── templates/         # Dashboard HTML
 ├── static/            # Dashboard CSS and JavaScript
 ├── run.py             # Desktop launcher with Twilio configuration checks
 ├── sound_fallback.py  # Beep stand-in used on non-Windows systems
-├── requirements.txt   # Python dependencies
+├── requirements.txt           # Basic mode dependencies
+├── requirements-accurate.txt  # Accurate mode dependencies
 ├── tests/             # Eye, face, tracking, and configuration tests
 ├── .env.example       # Template for Twilio credentials (copy to .env)
 ├── .gitignore
@@ -190,6 +195,10 @@ driverSafety/
 
 | File | Role |
 |---|---|
+| `landmark_eyes.py` | Runs the MediaPipe Face Landmarker, computes the eye aspect ratio and blink score, and filters them with hysteresis. Its helpers are pure NumPy so they are unit tested without MediaPipe. |
+| `analyzer.py` | `DriverAnalyzer` uses the landmark detector when available and falls back to the Haar method. Both return the same `FrameAnalysis`, so the alarm and SMS code does not change. |
+| `download_model.py` | Downloads `models/face_landmarker.task` and rejects it if its SHA-256 differs. The `models/` folder is git-ignored. |
+| `evaluate_eyes.py` | Spoken open/closed test that scores the active detector. See [Measured accuracy](#measured-accuracy). |
 | `driver_safety.py` | Contains multi-view face detection, short-term face tracking, eye scoring, alarms, SMS handling, the desktop HUD, and the desktop camera loop. |
 | `web_app.py` | Runs one background camera worker and exposes the local dashboard, MJPEG stream, and non-sensitive status/start/stop API. |
 | `templates/` and `static/` | Responsive dashboard interface. It contains no API keys, phone numbers, third-party scripts, or external assets. |
@@ -202,10 +211,28 @@ driverSafety/
 
 - Python 3.9 or newer (developed on 3.14)
 - A webcam
-- `opencv-python` below version 5. OpenCV 5.0 ships an empty `data/` folder, so the Haar cascade XML files that this app loads are missing.
+- Basic mode: `opencv-python` below version 5 (`requirements.txt`). OpenCV 5.0 ships an empty `data/` folder, so the Haar cascade XML files are missing.
+- Accurate mode: `mediapipe` 1.x, which installs `opencv-contrib-python` itself (`requirements-accurate.txt`). Check MediaPipe's supported Python versions for your platform.
 - `twilio`
 - `Flask` for the local web dashboard
 - On macOS: camera permission for your terminal app
+
+---
+
+## Accurate mode (recommended)
+
+Basic mode uses Haar cascades, which find an eye region but cannot tell whether the lid is shut. On the author's camera it flagged only 22% of closed-eye frames. Accurate mode reads eyelid position from 478 face landmarks and flagged 92%. See [Measured accuracy](#measured-accuracy).
+
+Use a **fresh** virtual environment. MediaPipe depends on `opencv-contrib-python`, which conflicts with `opencv-python` because both provide the `cv2` module.
+
+```bash
+python3 -m venv .venv-accurate
+.venv-accurate/bin/python -m pip install -r requirements-accurate.txt
+.venv-accurate/bin/python download_model.py     # one-time, 3.7 MB, checksum-verified
+.venv-accurate/bin/python web_app.py
+```
+
+The dashboard shows "accurate mode" or "basic mode" under the face card, and the desktop app prints which one it uses. If MediaPipe or the model file is missing, the app falls back to basic mode and says why. No code changes are needed to switch.
 
 ---
 
