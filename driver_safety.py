@@ -18,6 +18,8 @@ import os
 import queue
 from twilio.rest import Client
 
+from analyzer import DriverAnalyzer
+
 # Real winsound on Windows; a small afplay-based stand-in elsewhere.
 if sys.platform == "win32":
     import winsound
@@ -525,9 +527,14 @@ def main():
     sms_results = queue.Queue()
     open_frame_streak = 0
     frame_failures = 0
-    face_tracker = FaceTracker()
-    eye_calibrator = EyeCalibrator()
-    print("Calibrating: look at the camera with your eyes open for a moment.")
+    analyzer = DriverAnalyzer(sys.modules[__name__])
+    if analyzer.mode == "landmarks":
+        print("Eye detection: face landmarks (accurate mode).")
+    else:
+        print("Eye detection: Haar cascades (basic mode).")
+        if analyzer.fallback_reason:
+            print(f"  For accurate mode: {analyzer.fallback_reason}")
+        print("Calibrating: look at the camera with your eyes open for a moment.")
 
     while True:
         ret, frame = cap.read()
@@ -544,36 +551,18 @@ def main():
         frame_failures = 0
 
         frame = cv2.flip(frame, 1)
-        raw_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        analysis_gray, detection_gray = preprocess(raw_gray)
-        brightness = float(raw_gray.mean())
-        low_light = too_dark(raw_gray)
 
         # ── Detect face + eyes ────────────────────────────────
-        # A near-black frame shows nothing; treat it like "no face" so it
-        # never starts the closed-eye alarm or SMS.
-        detected_face = None if low_light else detect_driver_face(detection_gray)
-        driver_face, using_cached_face = face_tracker.update(detected_face)
-        if low_light:
-            driver_face = None
-        face_detected = driver_face is not None
-        raw_eyes_open = False
-        eye_state = None
-
-        # Track only the largest face, which is normally the driver closest
-        # to the camera. A passenger must not reset the driver's timer.
-        if face_detected:
-            fx, fy, fw, fh, face_view = driver_face
-            cv2.rectangle(frame, (fx, fy), (fx + fw, fy + fh), (100, 200, 255), 2)
-            view_label = f"{face_view} (tracked)" if using_cached_face else face_view
-            cv2.putText(frame, view_label, (fx, max(20, fy - 8)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (100, 200, 255), 1, cv2.LINE_AA)
-
-            eye_state, eye_boxes = analyze_eyes(
-                analysis_gray, detection_gray, driver_face, eye_calibrator, brightness
-            )
-            draw_eyes(frame, eye_boxes, eye_state, eye_calibrator)
-            raw_eyes_open = eye_state == "open"
+        # Only the largest face is tracked, normally the driver closest to
+        # the camera, so a passenger cannot reset the driver's timer. A
+        # near-black frame is reported as low light, never as closed eyes.
+        analysis = analyzer.analyze(frame)
+        analyzer.draw(frame, analysis)
+        low_light = analysis.low_light
+        face_detected = analysis.face is not None
+        using_cached_face = analysis.cached
+        eye_state = analysis.eye_state
+        raw_eyes_open = eye_state == "open"
 
         if eye_state == "calibrating":
             open_frame_streak = 0
@@ -667,6 +656,7 @@ def main():
         alarm_thread.stop()
         alarm_thread.join(timeout=1.0)
 
+    analyzer.close()
     cap.release()
     cv2.destroyAllWindows()
     print("Bye!")
