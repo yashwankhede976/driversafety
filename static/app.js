@@ -67,12 +67,14 @@ function render(status) {
     setStatusTone("warning");
   }
 
+  const modeLabel = status.detector_mode === "landmarks" ? " · accurate mode"
+    : status.detector_mode === "haar" ? " · basic mode" : "";
   if (status.face_detected) {
     elements.faceStatus.textContent = "Detected";
-    elements.faceView.textContent = status.face_view || "Tracked view";
+    elements.faceView.textContent = (status.face_view || "Tracked view") + modeLabel;
   } else {
     elements.faceStatus.textContent = running ? "Searching" : "Waiting";
-    elements.faceView.textContent = "Frontal + side profiles";
+    elements.faceView.textContent = "Frontal + side profiles" + modeLabel;
   }
 
   const [smsTitle, smsDetail] = smsLabels[status.sms_status] || smsLabels.idle;

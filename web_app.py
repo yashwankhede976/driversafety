@@ -17,6 +17,7 @@ import cv2
 from flask import Flask, Response, abort, jsonify, render_template, request
 
 import driver_safety as detector
+from analyzer import DriverAnalyzer
 
 
 class MonitoringService:
@@ -36,6 +37,7 @@ class MonitoringService:
             "camera_ready": False,
             "face_detected": False,
             "low_light": False,
+            "detector_mode": None,
             "face_view": None,
             "eyes": "unknown",
             "closed_seconds": 0.0,
@@ -177,8 +179,9 @@ class MonitoringService:
         with self._lock:
             self._status.update(camera_ready=True, message="Monitoring driver.")
 
-        tracker = detector.FaceTracker()
-        calibrator = detector.EyeCalibrator()
+        analyzer = DriverAnalyzer(detector)
+        with self._lock:
+            self._status["detector_mode"] = analyzer.mode
         open_streak = 0
         closed_since = None
         alarm_active = False
@@ -199,42 +202,13 @@ class MonitoringService:
                 frame_failures = 0
 
                 frame = cv2.flip(frame, 1)
-                raw_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                analysis_gray, detection_gray = detector.preprocess(raw_gray)
-                brightness = float(raw_gray.mean())
-                low_light = detector.too_dark(raw_gray)
-
-                # A near-black frame shows nothing; treat it like "no face"
-                # so it never starts the closed-eye alarm or SMS.
-                detected = None if low_light else detector.detect_driver_face(detection_gray)
-                driver_face, cached = tracker.update(detected)
-                if low_light:
-                    driver_face = None
-                face_detected = driver_face is not None
-                face_view = None
-                raw_eyes_open = False
-                eye_state = None
-
-                if face_detected:
-                    fx, fy, fw, fh, face_view = driver_face
-                    cv2.rectangle(frame, (fx, fy), (fx + fw, fy + fh), (90, 210, 255), 2)
-                    label = f"{face_view} (tracked)" if cached else face_view
-                    cv2.putText(
-                        frame,
-                        label,
-                        (fx, max(20, fy - 8)),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.5,
-                        (90, 210, 255),
-                        1,
-                        cv2.LINE_AA,
-                    )
-
-                    eye_state, eye_boxes = detector.analyze_eyes(
-                        analysis_gray, detection_gray, driver_face, calibrator, brightness
-                    )
-                    detector.draw_eyes(frame, eye_boxes, eye_state, calibrator)
-                    raw_eyes_open = eye_state == "open"
+                analysis = analyzer.analyze(frame)
+                analyzer.draw(frame, analysis)
+                low_light = analysis.low_light
+                face_detected = analysis.face is not None
+                face_view = analysis.face[4] if face_detected else None
+                eye_state = analysis.eye_state
+                raw_eyes_open = eye_state == "open"
 
                 calibrating = eye_state == "calibrating"
                 open_streak = open_streak + 1 if face_detected and raw_eyes_open else 0
@@ -257,7 +231,7 @@ class MonitoringService:
                     sms_attempted = False
                     message = (
                         "Calibrating: look at the camera with your eyes open "
-                        f"({int(calibrator.progress * 100)}%)."
+                        f"({int(analysis.calibration_progress * 100)}%)."
                     )
                 elif eyes_open:
                     closed_since = None
@@ -338,6 +312,7 @@ class MonitoringService:
                 )
         finally:
             self._stop_alarm()
+            analyzer.close()
             camera.release()
             with self._lock:
                 self._set_stopped_locked("Monitoring stopped.")
