@@ -416,13 +416,16 @@ Daemon threads end automatically when the program exits.
 - Video is processed on your computer. Frames are never saved or uploaded.
 - The dashboard binds to `127.0.0.1` and rejects other hostnames.
 - Twilio credentials live in `.env`, which is git-ignored. They are never sent to the browser.
-- The only network call the app makes is the Twilio request when an SMS alert fires.
+- While monitoring, the only network call is the Twilio request when an SMS alert fires.
+- Accurate mode downloads its 3.7 MB model once, when you run `download_model.py`, from `storage.googleapis.com`. The file is checked against a pinned SHA-256 and the model then runs fully offline on your machine.
 
 ---
 
 ## Limitations
 
-- **Heuristic openness check.** The dark threshold adapts to brightness, but contrast and ratio limits remain hand-tuned. Results still depend on camera quality, lighting, and face distance.
+- **Accuracy is measured on one person.** The 96.0% accurate-mode result comes from one face with glasses, one laptop webcam and a dim room. Other faces, sunglasses and cameras are untested. Run `evaluate_eyes.py` on your own setup.
+- **Accurate mode needs a visible face.** In testing, landmarks were found down to a frame brightness of about 11 out of 255. A hand over the face, a head turned far away, or a near-black room gives no result.
+- **Basic mode is weak at closed eyes.** The Haar method flagged 22% of closed-eye frames in the same test. Use accurate mode when it matters.
 - **Sunglasses and heavy glasses glare** can hide the eyes and cause false "closed" readings.
 - **Limited profile range.** Left and right profiles are supported, but extreme rotation, a fully turned-away head, or an occluded visible eye can still produce "Face Not Detected".
 - **Limited smoothing.** Opening requires three consecutive positive frames, but the heuristic can still be affected by camera noise and lighting.
@@ -445,7 +448,11 @@ Daemon threads end automatically when the program exits.
 
 **Do I need Twilio?** No. Without credentials the app still detects, shows the dashboard and sounds the alarm. Only the SMS step is skipped.
 
-**Why does it say "Calibrating" at the start?** It learns how your open eyes look in the current light. Keep your eyes open and look at the camera for about a second.
+**Which detector am I using?** The dashboard shows "accurate mode" or "basic mode" under the face card, and the desktop app prints it at startup. Accurate mode needs MediaPipe and the model file (see [Accurate mode](#accurate-mode-recommended)).
+
+**Why does it say "Calibrating" at the start?** Only basic mode calibrates. It learns how your open eyes look in the current light, so keep your eyes open and look at the camera for about a second. Accurate mode needs no calibration.
+
+**Can I check the accuracy myself?** Yes. Run `python evaluate_eyes.py --timeline` and follow the spoken cues. Add `--haar` to test basic mode.
 
 **Can I use an external webcam?** Yes. Set `CAMERA_INDEX=1` (or the right index) before running `web_app.py`.
 
@@ -460,6 +467,9 @@ Daemon threads end automatically when the program exits.
 | Problem | Fix |
 |---|---|
 | Camera works in another app but not here | Only one app can use the camera at a time. Close the other app, or set `CAMERA_INDEX` to another camera. |
+| "Model file not found" or "MediaPipe is not installed" at startup | The app fell back to basic mode. Install `requirements-accurate.txt` in a fresh environment and run `python download_model.py`. |
+| "Checksum mismatch" from `download_model.py` | The download was corrupted or altered, so the file was discarded. Run the script again. If it keeps failing, do not use the file. |
+| Haar cascade or `cv2` errors after installing MediaPipe | `opencv-python` and `opencv-contrib-python` are both installed and fight over the `cv2` module. Create a fresh virtual environment and install only one requirements file. |
 | `Cannot open camera.` | Grant camera permission to your terminal app and make sure no other app is using the camera. |
 | `RuntimeError: Cascade files not found` | Install OpenCV 4.x: `pip install "opencv-python<5"`. |
 | `SMS alerts are DISABLED` at startup | Create `.env` from `.env.example` and fill in all four Twilio values. |
